@@ -53,6 +53,8 @@ def main():
 
                                    https://github.com/tomoya8/st-OMR
 
+                                   Version 1.0.0
+
                                    Copyright (c) 2024 Tomoya Konishi. MIT License."""})
     st.title('st-OMR - マークシートリーダー')
 
