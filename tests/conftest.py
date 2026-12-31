@@ -27,12 +27,14 @@ EXPECTED_MARKERS = {
     "answer_sheet_scan.pdf": {1, 2, 3, 4, 5, 6},
     "answer_sheet_scan_02.pdf": {1, 2, 3, 4, 5, 6},
     "answer_sheet_scan_no_aruco.pdf": set(),
+    "answer_sheet_scan_skewed.pdf": {1, 2, 3, 4, 5, 6},
 }
 EXPECTED_LAYOUTS = {
     "answer_sheet_scan.jpg": [(4, 10), (19, 10), (16, 10)],
     "answer_sheet_scan.pdf": [(4, 10), (30, 10), (30, 10)],
     "answer_sheet_scan_02.pdf": [(4, 10), (19, 10), (16, 10)],
     "answer_sheet_scan_no_aruco.pdf": [(4, 10), (30, 10), (30, 10)],
+    "answer_sheet_scan_skewed.pdf": [(4, 10), (30, 10), (30, 10)],
 }
 
 
