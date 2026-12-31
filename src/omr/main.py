@@ -15,6 +15,19 @@ import base64
 from . import const, my_img
 
 
+def create_results_dataframe(table):
+    max_answers = max((len(row) for row in table), default=0)
+    padded_table = [
+        row + [""] * (max_answers - len(row))
+        for row in table
+    ]
+    return pd.DataFrame(
+        padded_table,
+        index=range(1, len(table) + 1),
+        columns=range(1, max_answers + 1),
+    )
+
+
 def main():
     config = {}
 
@@ -138,10 +151,7 @@ def main():
 
         # 結果の表示
         st.write("### マーク読み取り結果")
-        max_columns = max((columns for _, columns in config["dim_list"]), default=0)
-        df = pd.DataFrame(table,
-                          index=range(1, len(config["dim_list"]) + 1),
-                          columns=range(1, max_columns + 1))
+        df = create_results_dataframe(table)
         st.dataframe(df)
 
 
