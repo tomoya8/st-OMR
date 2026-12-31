@@ -94,7 +94,7 @@ def test_layout_defaults_and_manual_correction_in_sidebar(monkeypatch):
     app.text_input[0].set_value("(4x10)").run()
     assert len(app.get("image")) == 1
     assert not app.dataframe
-    assert any("不足しています" in error.value for error in app.error)
+    assert any("一致しません" in error.value for error in app.error)
 
     filter_checkbox = next(checkbox for checkbox in app.checkbox
                            if checkbox.label == "マーク記号のない枠を除外")
@@ -214,6 +214,37 @@ def test_do_omr_cache_is_separated_by_image_content(monkeypatch):
     main.do_omr.clear()
 
     assert not np.array_equal(first_preview, second_preview)
+
+
+@pytest.mark.parametrize(
+    "frame_count,dimension_count",
+    [(2, 1), (1, 2)],
+)
+def test_do_omr_rejects_mismatched_frame_and_layout_counts(
+        monkeypatch, frame_count, dimension_count):
+    frame = np.array([[10, 10], [90, 10], [90, 90], [10, 90]], dtype=np.int32)
+    frames = [frame + [index * 100, 0] for index in range(frame_count)]
+    image = np.full((200, 200, 3), 255, dtype=np.uint8)
+    errors = []
+    monkeypatch.setattr(main, "correct_tilt", lambda image: image.copy())
+    monkeypatch.setattr(main, "find_frames", lambda image, filter_non_mark_frames: frames)
+    monkeypatch.setattr(main, "find_marks",
+                        lambda *args: ([], np.full((80, 80, 3), 255, dtype=np.uint8)))
+    monkeypatch.setattr(main.st, "error", lambda message, **kwargs: errors.append(message))
+    config = {
+        "threshold": 0,
+        "mark_small_lim": 0.4,
+        "is_double_mark": True,
+        "dim_list": [(1, 2)] * dimension_count,
+    }
+
+    main.do_omr.clear()
+    result, _ = main.do_omr(image, config)
+    main.do_omr.clear()
+
+    assert result is None
+    assert errors == ["検出した解答枠の数（{}）とマーク数設定 (nxm) の数（{}）が一致しません"
+                      .format(frame_count, dimension_count)]
 
 
 def test_decoding_and_preview_use_perspective_corrected_coordinates(monkeypatch):

@@ -243,8 +243,8 @@ def do_omr(image, config):
     if len(frame_list) == 0:
         st.error("解答枠が検出できませんでした", icon="❌")
         dimensions = None
-    elif dimensions is not None and len(dimensions) < len(frame_list):
-        st.error("検出した解答枠の数（{}）に対してマーク数設定 (nxm) の数（{}）が不足しています"
+    elif dimensions is not None and len(dimensions) != len(frame_list):
+        st.error("検出した解答枠の数（{}）とマーク数設定 (nxm) の数（{}）が一致しません"
                  .format(len(frame_list), len(dimensions)), icon="❌")
         dimensions = None
 
