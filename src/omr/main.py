@@ -32,17 +32,17 @@ def main():
     config = {}
 
     # UIの構築
-    st.set_page_config(page_title="OMR2 - マークシートリーダー", page_icon="📝",
+    st.set_page_config(page_title="st-OMR - マークシートリーダー", page_icon="📝",
                        layout="wide", initial_sidebar_state="expanded",
-                       menu_items={"Get Help": "https://github.com/tomoya8/OMR2",
+                       menu_items={"Get Help": "https://github.com/tomoya8/st-OMR",
                                    "About": """
-                                   ### OMR2 - マークシートリーダー
+                                   ### st-OMR - マークシートリーダー
                                    
-                                   https://github.com/tomoya8/OMR2
+                                   https://github.com/tomoya8/st-OMR
                                    
                                    Copyright (c) 2024 Tomoya Konishi. MIT License."""})
     st.markdown(const.STYLE, unsafe_allow_html=True)
-    st.title('OMR2 - マークシートリーダー')
+    st.title('st-OMR - マークシートリーダー')
 
     st.sidebar.write("## ● マークシート")
     file_path = st.sidebar.file_uploader("PDFファイル", type="pdf",
