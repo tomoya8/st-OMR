@@ -243,6 +243,18 @@ def estimate_frame_dimensions(image, filter_non_mark_frames=True):
             rows = estimate_rows_without_horizontal_lines(ink)
         cols = estimate_grid_count(ink.sum(axis=0), len(const.MARK_LAYOUT))
         if rows is None or cols is None:
+            faint_ink = frame_ink(warped, threshold=250)
+            if faint_ink is not None:
+                if rows is None:
+                    max_rows = min(100, faint_ink.shape[0] // 10)
+                    rows = estimate_grid_count(faint_ink.sum(axis=1), max_rows)
+                    if rows is None:
+                        faint_centers = estimate_projection_centers(faint_ink.sum(axis=1), max_rows)
+                        if faint_centers is not None:
+                            rows = len(faint_centers)
+                if cols is None:
+                    cols = estimate_grid_count(faint_ink.sum(axis=0), len(const.MARK_LAYOUT))
+        if rows is None or cols is None:
             return None
         dimensions.append((rows, cols))
     return dimensions

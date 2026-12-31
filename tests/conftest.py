@@ -21,6 +21,8 @@ def find_fixture_files(directory):
 
 FIXTURE_FILES = find_fixture_files(FIXTURES)
 RESULTS = Path(__file__).resolve().parent.parent / "test-results" / "aruco"
+FRAME_RESULTS = RESULTS.parent / "frames"
+OMR_RESULTS = RESULTS.parent / "omr"
 YAMABUKI = (27, 177, 255)
 EXPECTED_MARKERS = {
     "answer_sheet_scan.jpg": {1, 2, 3, 4, 5, 6},
@@ -28,6 +30,7 @@ EXPECTED_MARKERS = {
     "answer_sheet_scan_02.pdf": {1, 2, 3, 4, 5, 6},
     "answer_sheet_scan_no_aruco.pdf": set(),
     "answer_sheet_scan_skewed.pdf": {1, 2, 3, 4, 5, 6},
+    "answer_sheet_scan_faint_multipage.pdf": {1, 2, 3, 4, 5, 6},
 }
 EXPECTED_LAYOUTS = {
     "answer_sheet_scan.jpg": [(4, 10), (19, 10), (16, 10)],
@@ -35,6 +38,7 @@ EXPECTED_LAYOUTS = {
     "answer_sheet_scan_02.pdf": [(4, 10), (19, 10), (16, 10)],
     "answer_sheet_scan_no_aruco.pdf": [(4, 10), (30, 10), (30, 10)],
     "answer_sheet_scan_skewed.pdf": [(4, 10), (30, 10), (30, 10)],
+    "answer_sheet_scan_faint_multipage.pdf": [(4, 10), (19, 10), (16, 10)],
 }
 
 
@@ -54,6 +58,15 @@ def load_fixture_images(path):
         image = cv2.imread(str(path))
         assert image is not None, f"画像を読み込めません: {path}"
         yield image
+
+
+def add_image_page(document, image):
+    encoded, buffer = cv2.imencode(".png", image)
+    if not encoded:
+        raise RuntimeError("結果画像をエンコードできません")
+    height, width = image.shape[:2]
+    page = document.new_page(width=width, height=height)
+    page.insert_image(page.rect, stream=buffer.tobytes())
 
 
 def draw_marker_ids(image, corners, ids):

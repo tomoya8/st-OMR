@@ -3,8 +3,9 @@ import numpy as np
 import pymupdf
 import pytest
 
-from conftest import FIXTURES
-from omr import frame_detection, layout, processing
+from conftest import (EXPECTED_LAYOUTS, FIXTURES, FIXTURE_FILES, FRAME_RESULTS,
+                      add_image_page, fixture_name, load_fixture_images)
+from omr import const, frame_detection, layout, processing
 
 
 def horizontal_line_angle(image, low, high, min_length):
@@ -23,6 +24,45 @@ def horizontal_line_angle(image, low, high, min_length):
             angles.append(angle)
     assert angles
     return float(np.median(angles))
+
+
+def draw_frames(image, frames):
+    annotated = image.copy()
+    cv2.drawContours(annotated, frames, -1, (0, 255, 0), 2)
+    return annotated
+
+
+@pytest.mark.parametrize("path", FIXTURE_FILES, ids=fixture_name)
+def test_fixture_frame_detection(path):
+    name = fixture_name(path)
+    output_path = FRAME_RESULTS / f"{name}.pdf"
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    detections = []
+    with pymupdf.open() as document:
+        for image in load_fixture_images(path):
+            height, width = image.shape[:2]
+            if height != const.OMR_IMAGE_PROCESSING_WIDTH:
+                target_height = const.OMR_IMAGE_PROCESSING_WIDTH
+                image = cv2.resize(image, (int(width * target_height / height), target_height))
+            image = frame_detection.correct_tilt(image)
+            frames = frame_detection.find_frames(image)
+            add_image_page(document, draw_frames(image, frames))
+            detections.append(frames)
+        document.save(output_path, deflate=True)
+
+    for page, frames in enumerate(detections, start=1):
+        assert len(frames) == len(EXPECTED_LAYOUTS[name]), f"{name}: page {page}"
+        assert all(frame.shape == (4, 2) for frame in frames), f"{name}: page {page}"
+
+
+def test_draw_frames_does_not_modify_original():
+    image = np.full((100, 100, 3), 255, dtype=np.uint8)
+    frame = np.array([[10, 10], [90, 10], [90, 90], [10, 90]])
+
+    annotated = draw_frames(image, [frame])
+
+    assert np.all(image == 255)
+    assert np.all(annotated[10, 50] == (0, 255, 0))
 
 
 @pytest.mark.parametrize("background,line", [(255, 0), (255, 220), (190, 150), (245, 235)])
@@ -99,6 +139,21 @@ def test_find_frames_rejects_incomplete_marker_pair(monkeypatch):
     assert frames == []
     assert len(errors) == 1
     assert "マーカーID 4 が検出されませんでした" in errors[0]
+
+
+@pytest.mark.parametrize("ids,offset", [([1, 1], 40), ([1, 2], 0)])
+def test_find_frames_rejects_conflicting_markers(monkeypatch, ids, offset):
+    marker = np.array([[[10, 10], [20, 10], [20, 20], [10, 20]]], dtype=np.float32)
+    corners = [marker, marker + [offset, 0]]
+    errors = []
+    monkeypatch.setattr(frame_detection, "detect_aruco_markers",
+                        lambda image: (corners, np.array(ids).reshape(-1, 1)))
+    monkeypatch.setattr(frame_detection.st, "error",
+                        lambda message, **kwargs: errors.append(message))
+
+    assert frame_detection.find_frames(np.full((100, 100, 3), 255, dtype=np.uint8)) == []
+    assert len(errors) == 1
+    assert "重複または競合" in errors[0]
 
 
 def test_find_frames_sorts_overlapping_frames_left_to_right(monkeypatch):
@@ -188,6 +243,7 @@ def test_mark_symbol_detection_keeps_blank_and_filled_marks():
     frame = np.array([[0, 0], [399, 0], [399, 159], [0, 159]])
     cv2.putText(image, "Name: Alice", (10, 70), cv2.FONT_HERSHEY_SIMPLEX, 1, (0, 0, 0), 2)
     assert not frame_detection.contains_mark_symbols(image, frame)
+    assert not frame_detection.contains_mark_symbols(image, frame, allow_faint=True)
 
     image[:] = 255
     cv2.circle(image, (100, 80), 10, (180, 180, 180), 1)
@@ -198,6 +254,16 @@ def test_mark_symbol_detection_keeps_blank_and_filled_marks():
     cv2.circle(image, (200, 80), 10, (180, 180, 180), 1)
     square = np.array([[150, 30], [249, 30], [249, 129], [150, 129]])
     assert frame_detection.contains_mark_symbols(image, square)
+
+
+def test_faint_mark_symbol_detection():
+    image = np.full((160, 400, 3), 255, dtype=np.uint8)
+    frame = np.array([[0, 0], [399, 0], [399, 159], [0, 159]])
+    for x in (100, 150):
+        cv2.circle(image, (x, 80), 10, (240, 240, 240), 2)
+
+    assert not frame_detection.contains_mark_symbols(image, frame)
+    assert frame_detection.contains_mark_symbols(image, frame, allow_faint=True)
 
 
 def test_estimate_grid_count_requires_a_visible_period():
@@ -226,6 +292,21 @@ def test_estimate_frame_dimensions_rejects_empty_frame(monkeypatch):
     monkeypatch.setattr(processing, "find_frames", lambda image, filter_non_mark_frames: [frame])
 
     image = np.full((100, 100, 3), 255, dtype=np.uint8)
+    processing.estimate_frame_dimensions.clear()
+    assert processing.estimate_frame_dimensions(image) is None
+    processing.estimate_frame_dimensions.clear()
+
+
+def test_estimate_frame_dimensions_rejects_faint_empty_grid(monkeypatch):
+    frame = np.array([[0, 0], [499, 0], [499, 299], [0, 299]])
+    monkeypatch.setattr(processing, "correct_tilt", lambda image: image)
+    monkeypatch.setattr(processing, "find_frames", lambda image, filter_non_mark_frames: [frame])
+    image = np.full((300, 500, 3), 255, dtype=np.uint8)
+    for x in range(0, 500, 50):
+        cv2.line(image, (x, 0), (x, 299), (245, 245, 245), 2)
+    for y in range(0, 300, 75):
+        cv2.line(image, (0, y), (499, y), (245, 245, 245), 2)
+
     processing.estimate_frame_dimensions.clear()
     assert processing.estimate_frame_dimensions(image) is None
     processing.estimate_frame_dimensions.clear()

@@ -3,8 +3,8 @@ import numpy as np
 import pymupdf
 import pytest
 
-from conftest import (EXPECTED_LAYOUTS, EXPECTED_MARKERS, FIXTURE_FILES, RESULTS, draw_marker_ids,
-                      find_fixture_files, fixture_name, load_fixture_images)
+from conftest import (EXPECTED_LAYOUTS, EXPECTED_MARKERS, FIXTURE_FILES, RESULTS, add_image_page,
+                      draw_marker_ids, find_fixture_files, fixture_name, load_fixture_images)
 from omr import frame_detection
 
 def test_fixture_expectations_cover_all_images():
@@ -43,20 +43,22 @@ def test_fixture_loader_reads_all_pdf_pages(tmp_path):
 def test_aruco_marker_detection(path):
     # 各画像・PDFで想定どおりの ArUco マーカーが検出されることを検証する。
     name = fixture_name(path)
-    for page, input_image in enumerate(load_fixture_images(path), start=1):
-        marker_corners, marker_ids = frame_detection.detect_aruco_markers(input_image)
+    output_path = RESULTS / f"{name}.pdf"
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    detections = []
+    with pymupdf.open() as document:
+        for input_image in load_fixture_images(path):
+            marker_corners, marker_ids = frame_detection.detect_aruco_markers(input_image)
+            add_image_page(document, draw_marker_ids(input_image, marker_corners, marker_ids))
+            detections.append((marker_corners, marker_ids))
+        document.save(output_path, deflate=True)
 
-        annotated = draw_marker_ids(input_image, marker_corners, marker_ids)
-        suffix = "" if page == 1 else f".page{page}"
-        output_path = RESULTS / f"{name}{suffix}.png"
-        output_path.parent.mkdir(parents=True, exist_ok=True)
-        assert cv2.imwrite(str(output_path), annotated), f"画像を保存できません: {output_path}"
-
+    for page, (marker_corners, marker_ids) in enumerate(detections, start=1):
         assert name in EXPECTED_MARKERS, f"期待するマーカーを追加してください: {name}"
         expected_ids = EXPECTED_MARKERS[name]
-        assert set(marker_ids.flatten().tolist()) == expected_ids
-        assert len(marker_ids) == len(expected_ids)
-        assert all(corner.shape == (1, 4, 2) for corner in marker_corners)
+        assert set(marker_ids.flatten().tolist()) == expected_ids, f"{name}: page {page}"
+        assert len(marker_ids) == len(expected_ids), f"{name}: page {page}"
+        assert all(corner.shape == (1, 4, 2) for corner in marker_corners), f"{name}: page {page}"
         if name == "answer_sheet_scan_02.pdf" and page == 1:
             centers = {
                 int(marker_id): corners[0].mean(axis=0)
@@ -80,6 +82,74 @@ def test_distinct_markers_with_same_id_are_not_merged():
     assert len(corners) == 2
 
 
+def test_retry_adds_missing_markers_without_replacing_originals(monkeypatch):
+    def marker(x):
+        return np.array([[[x, 10], [x + 10, 10], [x + 10, 20], [x, 20]]],
+                        dtype=np.float32)
+
+    original = [marker(10), marker(40)]
+    calls = []
+
+    class Detector:
+        def __init__(self, *args):
+            pass
+
+        def detectMarkers(self, image):
+            calls.append(image)
+            if len(calls) == 1:
+                return original, np.array([[3], [4]]), []
+            return [marker(11), marker(41), marker(70), marker(100)], \
+                np.array([[3], [4], [5], [6]]), []
+
+    monkeypatch.setattr(cv2.aruco, "ArucoDetector", Detector)
+    corners, ids = frame_detection.detect_aruco_markers(
+        np.full((150, 150, 3), 255, dtype=np.uint8))
+
+    assert ids.flatten().tolist() == [3, 4, 5, 6]
+    np.testing.assert_array_equal(corners[0], original[0])
+    assert len(calls) == 2
+
+
+def test_retry_preserves_conflicting_detections(monkeypatch):
+    marker = np.array([[[10, 10], [20, 10], [20, 20], [10, 20]]], dtype=np.float32)
+    calls = []
+
+    class Detector:
+        def __init__(self, *args):
+            pass
+
+        def detectMarkers(self, image):
+            calls.append(image)
+            marker_id = 1 if len(calls) == 1 else 2
+            return [marker.copy()], np.array([[marker_id]]), []
+
+    monkeypatch.setattr(cv2.aruco, "ArucoDetector", Detector)
+    corners, ids = frame_detection.detect_aruco_markers(
+        np.full((100, 100, 3), 255, dtype=np.uint8))
+
+    assert ids.flatten().tolist() == [1, 2]
+    assert len(corners) == 2
+
+
+def test_complete_detection_does_not_retry(monkeypatch):
+    marker = np.array([[[10, 10], [20, 10], [20, 20], [10, 20]]], dtype=np.float32)
+    calls = []
+
+    class Detector:
+        def __init__(self, *args):
+            pass
+
+        def detectMarkers(self, image):
+            calls.append(image)
+            return [marker.copy() for _ in range(6)], np.arange(1, 7).reshape(-1, 1), []
+
+    monkeypatch.setattr(cv2.aruco, "ArucoDetector", Detector)
+    _, ids = frame_detection.detect_aruco_markers(np.full((100, 100, 3), 255, dtype=np.uint8))
+
+    assert ids.flatten().tolist() == [1, 2, 3, 4, 5, 6]
+    assert len(calls) == 1
+
+
 def test_no_markers():
     # マーカーがない白画像では、空のコーナーと形状 (0, 1) の ID 配列を返すことを検証する。
     image = np.full((100, 100, 3), 255, dtype=np.uint8)
@@ -94,7 +164,7 @@ def test_no_markers():
     "shape, expected_shape",
     [((1600, 300), (1000, 188)), ((300, 1600), (188, 1000)), ((500, 250), (500, 250))],
 )
-def test_detection_uses_one_image_with_max_dimension_1000(monkeypatch, shape, expected_shape):
+def test_detection_uses_images_with_max_dimension_1000(monkeypatch, shape, expected_shape):
     # 検出前に画像が長辺1000px以内へ縮小されることを検証する。
     seen_shapes = []
     detector_class = cv2.aruco.ArucoDetector
@@ -112,4 +182,4 @@ def test_detection_uses_one_image_with_max_dimension_1000(monkeypatch, shape, ex
 
     frame_detection.detect_aruco_markers(image)
 
-    assert seen_shapes == [expected_shape]
+    assert seen_shapes == [expected_shape, expected_shape]

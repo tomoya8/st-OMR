@@ -8,7 +8,8 @@ import pytest
 from streamlit.delta_generator import DeltaGenerator
 from streamlit.testing.v1 import AppTest
 
-from conftest import EXPECTED_LAYOUTS, FIXTURES, FIXTURE_FILES, fixture_name, load_fixture_images
+from conftest import (EXPECTED_LAYOUTS, FIXTURES, FIXTURE_FILES, OMR_RESULTS, add_image_page,
+                      fixture_name, load_fixture_images)
 from omr import const, frame_detection, main, processing
 
 
@@ -16,25 +17,35 @@ from omr import const, frame_detection, main, processing
 def test_all_fixture_images_produce_omr_results(path):
     name = fixture_name(path)
     expected_layout = EXPECTED_LAYOUTS.get(name)
-    for image in load_fixture_images(path):
-        if image.shape[0] != const.OMR_IMAGE_PROCESSING_WIDTH:
-            height, width = image.shape[:2]
-            target_height = const.OMR_IMAGE_PROCESSING_WIDTH
-            image = cv2.resize(image, (int(width * target_height / height), target_height))
+    assert expected_layout is not None, f"期待するマーク数を追加してください: {name}"
+    output_path = OMR_RESULTS / f"{name}.pdf"
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    detections = []
+    with pymupdf.open() as document:
+        for image in load_fixture_images(path):
+            if image.shape[0] != const.OMR_IMAGE_PROCESSING_WIDTH:
+                height, width = image.shape[:2]
+                target_height = const.OMR_IMAGE_PROCESSING_WIDTH
+                image = cv2.resize(image, (int(width * target_height / height), target_height))
 
-        estimated = processing.estimate_frame_dimensions(image)
-        assert expected_layout is not None, f"期待するマーク数を追加してください: {name}"
-        assert estimated == expected_layout
+            estimated = processing.estimate_frame_dimensions(image)
+            config = {"threshold": 0, "mark_small_lim": 0.4,
+                      "is_double_mark": True, "dim_list": estimated}
+            processing.do_omr.clear()
+            results, preview = processing.do_omr(image, config)
+            processing.do_omr.clear()
+            add_image_page(document, preview)
+            detections.append((estimated, results, preview.shape == image.shape,
+                               np.any(np.all(preview == (0, 255, 0), axis=2))))
+        document.save(output_path, deflate=True)
 
-        config = {"threshold": 0, "mark_small_lim": 0.4,
-                  "is_double_mark": True, "dim_list": expected_layout}
-        processing.do_omr.clear()
-        results, preview = processing.do_omr(image, config)
-        assert preview.shape == image.shape
-        assert np.any(np.all(preview == (0, 255, 0), axis=2))
+    for page, (estimated, results, matching_shape, has_frame) in enumerate(detections, start=1):
+        assert estimated == expected_layout, f"{name}: page {page}"
+        assert matching_shape, f"{name}: page {page}"
+        assert has_frame, f"{name}: page {page}"
         assert results is not None
-        assert [len(row) for row in results] == [rows for rows, _ in expected_layout]
-        processing.do_omr.clear()
+        assert [len(row) for row in results] == [rows for rows, _ in expected_layout], \
+            f"{name}: page {page}"
 
 
 def test_layout_defaults_and_manual_correction_in_sidebar(monkeypatch):
@@ -119,6 +130,26 @@ def test_marksheet_layout_is_estimated_for_each_page_in_sidebar(monkeypatch):
             page_slider.set_value(page).run()
         assert not app.exception
         assert app.text_input[0].value == "(4x10), (30x10), (30x10)"
+        assert len(app.dataframe) == 1
+        assert not any("自動推測できませんでした" in warning.value for warning in app.warning)
+
+
+def test_faint_marksheet_layout_is_estimated_in_sidebar(monkeypatch):
+    class Upload(io.BytesIO):
+        name = "answer_sheet_scan_faint_multipage.pdf"
+        file_id = "faint-marksheet"
+
+    upload = Upload((FIXTURES / Upload.name).read_bytes())
+    monkeypatch.setattr(DeltaGenerator, "file_uploader", lambda *args, **kwargs: upload)
+    app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "src/app.py"),
+                            default_timeout=30).run()
+
+    for page in (1, 11, 21):
+        if page > 1:
+            page_slider = next(slider for slider in app.slider if slider.label.startswith("ページ選択"))
+            page_slider.set_value(page).run()
+        assert not app.exception
+        assert app.text_input[0].value == "(4x10), (19x10), (16x10)"
         assert len(app.dataframe) == 1
         assert not any("自動推測できませんでした" in warning.value for warning in app.warning)
 

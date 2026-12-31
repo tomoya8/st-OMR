@@ -107,6 +107,16 @@ def find_frames_orig(img, include_nested=False):
     return _sort_frames_reading_order(cnt_list)
 
 
+def _markers_overlap(first, second):
+    first = first.reshape(4, 2).astype(np.float32)
+    second = second.reshape(4, 2).astype(np.float32)
+    area = min(cv2.contourArea(first), cv2.contourArea(second))
+    if area == 0:
+        return False
+    intersection, _ = cv2.intersectConvexConvex(first, second)
+    return intersection / area > 0.5
+
+
 def detect_aruco_markers(img):
     """長辺1000px以下でマーカーを検出し、座標を元画像に戻す。"""
     input_image = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
@@ -124,7 +134,23 @@ def detect_aruco_markers(img):
     dictionary = cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_4X4_250)
     detector = cv2.aruco.ArucoDetector(dictionary, detector_params)
     corners, ids, _ = detector.detectMarkers(scaled_image)
-    if ids is None or ids.size == 0:
+    corners = list(corners)
+    marker_ids = [] if ids is None else ids.flatten().tolist()
+
+    if not set(range(1, 7)).issubset(marker_ids):
+        blurred = cv2.GaussianBlur(scaled_image, (3, 3), 0)
+        extra_corners, extra_ids, _ = detector.detectMarkers(blurred)
+        if extra_ids is not None:
+            for corner, marker_id in zip(extra_corners, extra_ids.flatten()):
+                if any(
+                    existing_id == marker_id and _markers_overlap(existing, corner)
+                    for existing, existing_id in zip(corners, marker_ids)
+                ):
+                    continue
+                corners.append(corner)
+                marker_ids.append(int(marker_id))
+
+    if not marker_ids:
         return [], np.empty((0, 1), dtype=np.int32)
 
     x_scale = width / scaled_image.shape[1]
@@ -132,7 +158,7 @@ def detect_aruco_markers(img):
     for marker in corners:
         marker[:, :, 0] *= x_scale
         marker[:, :, 1] *= y_scale
-    return corners, ids
+    return corners, np.array(marker_ids, dtype=np.int32).reshape(-1, 1)
 
 
 def find_frames(img, filter_non_mark_frames=True):
@@ -141,6 +167,19 @@ def find_frames(img, filter_non_mark_frames=True):
 
     cnt_list = []
     if len(marker_ids):
+        ids = marker_ids.flatten().tolist()
+        if len(set(ids)) != len(ids) or any(
+            _markers_overlap(first, second)
+            for i, first in enumerate(marker_corners)
+            for second in marker_corners[i + 1:]
+        ):
+            st.error(
+                "ArUcoマーカーの検出結果が重複または競合しています。"
+                "ページを再スキャンしてください。",
+                icon="❌",
+            )
+            return []
+
         marker_positions = {}
         for corners, marker_id in zip(marker_corners, marker_ids.flatten()):
             marker_positions[int(marker_id)] = corners[0]
@@ -182,7 +221,9 @@ def find_frames(img, filter_non_mark_frames=True):
 
     if cnt_list:
         if filter_non_mark_frames:
-            cnt_list = [frame for frame in cnt_list if contains_mark_symbols(img, frame)]
+            cnt_list = [
+                frame for frame in cnt_list if contains_mark_symbols(img, frame, allow_faint=True)
+            ]
     else:
         candidates = []
         for frame in find_frames_orig(img, include_nested=True):
@@ -236,15 +277,18 @@ def trim_question_number_column(image, frame):
     return frame
 
 
-def contains_mark_symbols(image, frame):
-    """塗りつぶしの有無にかかわらず、円形のマーク候補を探す。"""
+def contains_mark_symbols(image, frame, allow_faint=False):
+    """円形のマーク候補を探し、必要なら薄い印刷も調べる。"""
     warped = four_point_transform(image, frame)
     gray = cv2.cvtColor(warped, cv2.COLOR_BGR2GRAY)
     height, width = gray.shape
     if min(height, width) <= 10:
         return False
 
-    for threshold in (175, 205, 230):
+    thresholds = (175, 205, 230, 240, 250) if allow_faint else (175, 205, 230)
+    for threshold in thresholds:
+        if threshold == 240:
+            gray = cv2.GaussianBlur(gray, (3, 3), 0)
         _, mask = cv2.threshold(gray, threshold, 255, cv2.THRESH_BINARY_INV)
         mask[:3, :] = mask[-3:, :] = 0
         mask[:, :3] = mask[:, -3:] = 0
