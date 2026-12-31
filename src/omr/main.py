@@ -440,6 +440,55 @@ def find_frames(img):
 
     return cnt_list
 
+
+@st.cache_data
+def estimate_frame_dimensions(image):
+    """推測できないフレームがある場合はNoneを返す。"""
+    image = correct_tilt(image)
+    frames = find_frames(image)
+    if not frames:
+        return None
+
+    dimensions = []
+    for frame in frames:
+        warped = four_point_transform(image, frame)
+        gray = cv2.cvtColor(warped, cv2.COLOR_BGR2GRAY)
+        if min(gray.shape) <= 10:
+            return None
+        ink = (gray < 225).astype(np.float32)
+        ink[:5, :] = ink[-5:, :] = 0
+        ink[:, :5] = ink[:, -5:] = 0
+
+        rows = estimate_grid_count(ink.sum(axis=1), min(100, gray.shape[0] // 10))
+        cols = estimate_grid_count(ink.sum(axis=0), len(const.MARK_LAYOUT))
+        if rows is None or cols is None:
+            return None
+        dimensions.append((rows, cols))
+    return dimensions
+
+
+def estimate_grid_count(projection, max_count):
+    """射影の周期が明瞭な場合のみ、行数または列数を返す。"""
+    coefficients = np.fft.rfft(projection)
+    spectrum = np.abs(coefficients)
+    upper = min(max_count, len(spectrum) - 1)
+    if upper < 2 or spectrum[0] == 0:
+        return None
+    candidates = spectrum[2:upper + 1]
+    best = int(np.argmax(candidates))
+    peak = candidates[best]
+    runner_up = np.max(np.delete(candidates, best)) if len(candidates) > 1 else 0
+    if peak < spectrum[0] * 0.1 or peak < runner_up * 1.25:
+        return None
+    count = best + 2
+    if coefficients[count].real > -0.35 * peak:
+        return None
+    cell_ink = np.array([cell.sum() for cell in np.array_split(projection, count)])
+    if np.count_nonzero(cell_ink >= cell_ink.mean() * 0.1) < count * 0.75:
+        return None
+    return count
+
+
 @st.cache_data
 def find_marks(image, frame, threshold, mark_small_lim):
     """
