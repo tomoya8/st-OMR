@@ -28,6 +28,18 @@ def test_decode_marks_detects_double_mark():
     assert result == ["X"]
 
 
+def test_decode_marks_uses_nonuniform_row_centers():
+    marks = [np.array([[[5.0, y]]]) for y in (10, 35, 57, 73)]
+    result = main.decode_marks((100.0, 20.0), marks, (4, 2), True, [10, 35, 57, 78])
+    assert result == ["1", "1", "1", "1"]
+
+
+@pytest.mark.parametrize("centers", [[10, 35], [10, 35, 35, 78], [10, 35, 57, 101]])
+def test_decode_marks_rejects_invalid_row_centers(centers):
+    with pytest.raises(ValueError):
+        main.decode_marks((100.0, 20.0), [], (4, 2), True, centers)
+
+
 def test_decode_marks_rejects_too_many_columns():
     # 許可範囲を超える列数では、設定エラーとして ValueError を発生させることを検証する。
     with pytest.raises(ValueError):

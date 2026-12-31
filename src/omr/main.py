@@ -7,7 +7,9 @@ import pymupdf
 import cv2
 from cv2 import aruco
 import imutils
-from imutils.perspective import four_point_transform
+from imutils.perspective import four_point_transform, order_points
+from scipy.ndimage import gaussian_filter1d
+from scipy.signal import find_peaks
 import re
 import base64
 
@@ -97,10 +99,14 @@ def main():
     help = "ダブルマークの取り扱いを設定します。"
            "許可しない場合、ダブルマークは'X'として記録されます。")
 
+    config["filter_non_mark_frames"] = st.sidebar.checkbox(
+        "マーク記号のない枠を除外", value=True,
+        help="枠内の円形のマーク記号を調べます。必要な枠が除外された場合はチェックを外してください。")
+
     image = get_image_from_pdf(pdf_document, page)
-    layout_source = (file_path.file_id, page)
+    layout_source = (file_path.file_id, page, config["filter_non_mark_frames"])
     if st.session_state.get("layout_source") != layout_source:
-        dimensions = estimate_frame_dimensions(image)
+        dimensions = estimate_frame_dimensions(image, config["filter_non_mark_frames"])
         st.session_state["layout_source"] = layout_source
         st.session_state["layout_estimation_failed"] = dimensions is None
         st.session_state["mark_dimensions"] = (
@@ -122,18 +128,20 @@ def main():
         st.sidebar.caption("ℹ️ 画像から推測した値です。プレビューを確認して必要に応じて修正してください。")
 
     # タプルのリストに変換
+    config["dim_list"] = None
     if not re.fullmatch(r'\s*\(\d+[x,]\d+\)(?:\s*,\s*\(\d+[x,]\d+\))*\s*', str_dimensions):
         st.sidebar.error("マーク数を (行x列), (行x列) の形式で入力してください。")
-        st.stop()
-    matches = re.findall(r'\((\d+)[x,](\d+)\)', str_dimensions)
-    config["dim_list"] = [(int(x), int(y)) for x, y in matches]
-    if any(rows <= 0 or cols <= 0 or cols > len(const.MARK_LAYOUT)
-           for rows, cols in config["dim_list"]):
-        st.sidebar.error(f"行数は1以上、列数は1〜{len(const.MARK_LAYOUT)}で入力してください。")
-        st.stop()
+    else:
+        matches = re.findall(r'\((\d+)[x,](\d+)\)', str_dimensions)
+        dimensions = [(int(x), int(y)) for x, y in matches]
+        if any(rows <= 0 or cols <= 0 or cols > len(const.MARK_LAYOUT)
+               for rows, cols in dimensions):
+            st.sidebar.error(f"行数は1以上、列数は1〜{len(const.MARK_LAYOUT)}で入力してください。")
+        else:
+            config["dim_list"] = dimensions
 
     # 処理開始
-    download_button = st.sidebar.button("全てのシートを一括処理 🚀")
+    download_button = st.sidebar.button("全てのシートを一括処理 🚀", disabled=config["dim_list"] is None)
 
     if download_button:
         data_list, image_list = do_pdf_omr(pdf_document, config)
@@ -172,9 +180,10 @@ def main():
         st.image(cv2.cvtColor(img, cv2.COLOR_BGR2RGB), width=img_width)
 
         # 結果の表示
-        st.write("### マーク読み取り結果")
-        df = create_results_dataframe(table)
-        st.dataframe(df)
+        if table is not None:
+            st.write("### マーク読み取り結果")
+            df = create_results_dataframe(table)
+            st.dataframe(df)
 
 
 @st.cache_data
@@ -200,6 +209,8 @@ def do_pdf_omr(_pdf_document, config):
         image = get_image_from_pdf(_pdf_document, page)
         config["page"] = page
         table_list, img = do_omr(image, config)
+        if table_list is None:
+            st.stop()
         # 1次元リストに変換
         table_list = [item for sublist in table_list for item in sublist]
         data_list.append(table_list)
@@ -223,40 +234,47 @@ def do_omr(_image, config):
 
     Returns:
         tuple: 以下を含むタプル:
-            - list: 各フレームのデコードされたマークのリスト。
+            - list | None: 各フレームのデコード結果。設定が不足している場合はNone。
             - numpy.ndarray: 処理された画像。
     """
     # 処理開始
-    table_list = []
     img = correct_tilt(_image)
-    frame_list = find_frames(img)
+    frame_list = find_frames(img, config.get("filter_non_mark_frames", True))
+    dimensions = config["dim_list"]
 
     if len(frame_list) == 0:
         st.error("解答枠が検出できませんでした", icon="❌")
-        st.stop()
+        dimensions = None
+    elif dimensions is not None and len(dimensions) < len(frame_list):
+        st.error("検出した解答枠の数（{}）に対してマーク数設定 (nxm) の数（{}）が不足しています"
+                 .format(len(frame_list), len(dimensions)), icon="❌")
+        dimensions = None
 
+    table_list = [] if dimensions is not None else None
     for i, frame in enumerate(frame_list):
         mark_list, frame_img = find_marks(img, frame, config["threshold"], config["mark_small_lim"])
+        frame_height, frame_width = frame_img.shape[:2]
 
-        try:
-            _ = config["dim_list"][i]
-        except IndexError:
-            st.error("検出した解答枠の数（{}）に対してマーク数設定 (nxm) の数（{}）が不足しています"
-                       .format(len(frame_list), len(config["dim_list"])), icon="❌")
-            st.stop()
-
-        frame_width  = np.max(frame[:,0]) - np.min(frame[:,0])
-        frame_height = np.max(frame[:,1]) - np.min(frame[:,1])
-        data = decode_marks((frame_height, frame_width), mark_list, config["dim_list"][i], config["is_double_mark"])
-        table_list.append(data)
+        if dimensions is not None:
+            rows, _ = dimensions[i]
+            row_centers = estimate_row_centers(frame_img) if rows >= 6 else None
+            if row_centers is not None and len(row_centers) == rows:
+                uniform_centers = (np.arange(rows) + 0.5) * frame_height / rows
+                if np.max(np.abs(row_centers - uniform_centers)) <= frame_height / rows * 0.3:
+                    row_centers = None
+            else:
+                row_centers = None
+            data = decode_marks((frame_height, frame_width), mark_list, dimensions[i],
+                                config["is_double_mark"], row_centers)
+            table_list.append(data)
 
         # 検出したマークの描画
-        frame_origin = (np.min(frame[:,0]), np.min(frame[:,1]))
+        warped_corners = np.float32([[0, 0], [frame_width - 1, 0],
+                                     [frame_width - 1, frame_height - 1], [0, frame_height - 1]])
+        inverse_transform = cv2.getPerspectiveTransform(warped_corners, order_points(frame))
         for mark in mark_list:
-            for pt in mark:
-                pt[0] += frame_origin
-
-            cv2.drawContours(img, [mark], -1, (0, 0, 255), 2)
+            original_mark = cv2.perspectiveTransform(mark.astype(np.float32), inverse_transform)
+            cv2.drawContours(img, [np.rint(original_mark).astype(np.int32)], -1, (0, 0, 255), 2)
 
     # 解答枠の描画
     for i,c in enumerate(frame_list):
@@ -431,7 +449,7 @@ def detect_aruco_markers(img):
     return corners, ids
 
 
-def find_frames(img):
+def find_frames(img, filter_non_mark_frames=True):
     ### フレーム(マーク領域)の検出
     marker_corners, marker_ids = detect_aruco_markers(img)
 
@@ -459,34 +477,159 @@ def find_frames(img):
 
     if not cnt_list:
         cnt_list = find_frames_orig(img)
+        cnt_list = [
+            trim_question_number_column(img, frame)
+            if contains_mark_symbols(img, frame) else frame
+            for frame in cnt_list
+        ]
+
+    if filter_non_mark_frames:
+        cnt_list = [frame for frame in cnt_list if contains_mark_symbols(img, frame)]
 
     return cnt_list
 
 
+def trim_question_number_column(image, frame):
+    """長い縦罫線で区切られた問題番号欄を解答枠から除く。"""
+    warped = four_point_transform(image, frame)
+    gray = cv2.cvtColor(warped, cv2.COLOR_BGR2GRAY)
+    height, width = gray.shape
+    if height < 20 or width < 40:
+        return frame
+
+    ink = (gray < 180).astype(np.uint8)
+    ink = cv2.dilate(ink, np.ones((1, 5), np.uint8))
+    line_scores = ink[int(height * 0.05):int(height * 0.95)].mean(axis=0)
+    indices = np.flatnonzero(line_scores >= 0.8)
+    if not len(indices):
+        return frame
+
+    for group in np.split(indices, np.where(np.diff(indices) > 1)[0] + 1):
+        x = int(round(group.mean()))
+        if not (width * 0.04 <= x <= width * 0.25
+                and len(group) <= max(8, width * 0.03)):
+            continue
+        left = np.array([[0, 0], [x, 0], [x, height - 1], [0, height - 1]])
+        right = np.array([[x, 0], [width - 1, 0],
+                          [width - 1, height - 1], [x, height - 1]])
+        if contains_mark_symbols(warped, left) or not contains_mark_symbols(warped, right):
+            continue
+
+        top_left, top_right, bottom_right, bottom_left = order_points(frame)
+        fraction = x / (width - 1)
+        top_left = top_left + fraction * (top_right - top_left)
+        bottom_left = bottom_left + fraction * (bottom_right - bottom_left)
+        return np.rint([top_left, top_right, bottom_right, bottom_left]).astype(np.int32)
+    return frame
+
+
+def contains_mark_symbols(image, frame):
+    """塗りつぶしの有無にかかわらず、円形のマーク候補を探す。"""
+    warped = four_point_transform(image, frame)
+    gray = cv2.cvtColor(warped, cv2.COLOR_BGR2GRAY)
+    height, width = gray.shape
+    if min(height, width) <= 10:
+        return False
+
+    for threshold in (175, 205, 230):
+        _, mask = cv2.threshold(gray, threshold, 255, cv2.THRESH_BINARY_INV)
+        mask[:3, :] = mask[-3:, :] = 0
+        mask[:, :3] = mask[:, -3:] = 0
+        contours, _ = cv2.findContours(mask, cv2.RETR_LIST, cv2.CHAIN_APPROX_NONE)
+        candidates = []
+        for contour in contours:
+            x, y, w, h = cv2.boundingRect(contour)
+            if not (8 <= w <= 60 and 8 <= h <= 60 and 0.78 <= w / h <= 1.28):
+                continue
+            perimeter = cv2.arcLength(contour, True)
+            if not perimeter or 4 * np.pi * cv2.contourArea(contour) / perimeter ** 2 < 0.7:
+                continue
+            center = (x + w / 2, y + h / 2)
+            size = max(w, h)
+            if (abs(center[0] - width / 2) <= width * 0.15
+                    and abs(center[1] - height / 2) <= height * 0.15
+                    and 0.5 <= width / height <= 2):
+                return True
+            for other_x, other_y, other_size in candidates:
+                if not 0.6 <= size / other_size <= 1.67:
+                    continue
+                dx, dy = abs(center[0] - other_x), abs(center[1] - other_y)
+                tolerance = max(size, other_size) * 0.7
+                if ((size <= dx <= max(size, other_size) * 3 and dy <= tolerance + dx * 0.05)
+                        or (size <= dy <= max(size, other_size) * 3 and dx <= tolerance + dy * 0.05)):
+                    return True
+            candidates.append((*center, size))
+    return False
+
+
 @st.cache_data
-def estimate_frame_dimensions(image):
+def estimate_frame_dimensions(image, filter_non_mark_frames=True):
     """推測できないフレームがある場合はNoneを返す。"""
     image = correct_tilt(image)
-    frames = find_frames(image)
+    frames = find_frames(image, filter_non_mark_frames)
     if not frames:
         return None
 
     dimensions = []
     for frame in frames:
         warped = four_point_transform(image, frame)
-        gray = cv2.cvtColor(warped, cv2.COLOR_BGR2GRAY)
-        if min(gray.shape) <= 10:
+        ink = frame_ink(warped)
+        if ink is None:
             return None
-        ink = (gray < 225).astype(np.float32)
-        ink[:5, :] = ink[-5:, :] = 0
-        ink[:, :5] = ink[:, -5:] = 0
 
-        rows = estimate_grid_count(ink.sum(axis=1), min(100, gray.shape[0] // 10))
+        rows = estimate_grid_count(ink.sum(axis=1), min(100, ink.shape[0] // 10))
+        row_centers = estimate_projection_centers(ink.sum(axis=1), min(100, ink.shape[0] // 10))
+        if row_centers is not None and (rows is None or abs(rows - len(row_centers)) <= 1):
+            rows = len(row_centers)
         cols = estimate_grid_count(ink.sum(axis=0), len(const.MARK_LAYOUT))
         if rows is None or cols is None:
             return None
         dimensions.append((rows, cols))
     return dimensions
+
+
+def frame_ink(image):
+    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+    if min(gray.shape) <= 10:
+        return None
+    ink = (gray < 225).astype(np.float32)
+    ink[:5, :] = ink[-5:, :] = 0
+    ink[:, :5] = ink[:, -5:] = 0
+    return ink
+
+
+def estimate_row_centers(image):
+    ink = frame_ink(image)
+    if ink is None:
+        return None
+    return estimate_projection_centers(ink.sum(axis=1), min(100, ink.shape[0] // 10))
+
+
+def estimate_projection_centers(projection, max_count):
+    """多少不均一でも、安定して検出できる周期的なピークの位置を返す。"""
+    spectrum = np.abs(np.fft.rfft(projection))
+    upper = min(max_count, len(spectrum) - 1)
+    if upper < 3 or spectrum[0] == 0:
+        return None
+    frequency = int(np.argmax(spectrum[2:upper + 1])) + 2
+    if frequency < 3 or spectrum[frequency] < spectrum[0] * 0.1:
+        return None
+
+    spacing = len(projection) / frequency
+    smoothed = gaussian_filter1d(projection, sigma=max(1, spacing * 0.06))
+    prominence = smoothed.max() - smoothed.min()
+    peaks, _ = find_peaks(smoothed, distance=max(1, spacing * 0.6), prominence=prominence * 0.1)
+    strong_peaks, _ = find_peaks(smoothed, distance=max(1, spacing * 0.6), prominence=prominence * 0.2)
+    if (len(peaks) < 3 or len(peaks) > max_count or abs(len(peaks) - frequency) > 1
+            or not np.array_equal(peaks, strong_peaks)):
+        return None
+
+    gaps = np.diff(peaks)
+    median_gap = np.median(gaps)
+    if (np.min(gaps) < median_gap * 0.55 or np.max(gaps) > median_gap * 1.5
+            or peaks[0] > median_gap or len(projection) - 1 - peaks[-1] > median_gap):
+        return None
+    return peaks
 
 
 def estimate_grid_count(projection, max_count):
@@ -568,7 +711,7 @@ def find_marks(image, frame, threshold, mark_small_lim):
     return mark_contours, warped_img
 
 
-def decode_marks(frame_size, mark_list, mark_array_dim, is_double_mark):
+def decode_marks(frame_size, mark_list, mark_array_dim, is_double_mark, row_centers=None):
     """
     指定された解答欄の寸法とマークリストに基づいてマークをデコードする。
 
@@ -577,6 +720,7 @@ def decode_marks(frame_size, mark_list, mark_array_dim, is_double_mark):
         mark_list (list): 検出されたマークのリスト、それぞれのマークはその重心で表される。
         mark_array_dim (tuple): マーク配列の寸法 (行, 列)。
         is_double_mark (bool): ダブルマークを許可するかどうかのフラグ。
+        row_centers (array | None): 検出された各行の中心位置。
 
     Returns:
         list: 各行のデコードされたマーク文字列のリスト。ダブルマークが許可されていない場合、
@@ -593,6 +737,15 @@ def decode_marks(frame_size, mark_list, mark_array_dim, is_double_mark):
         raise ValueError(
             "mark array has more columns than MARK_LAYOUT entries"
         )
+    row_boundaries = None
+    if row_centers is not None:
+        row_centers = np.asarray(row_centers)
+        if (row_centers.ndim != 1 or len(row_centers) != mark_rows
+                or not np.all(np.isfinite(row_centers))
+                or np.any(row_centers < 0) or np.any(row_centers >= frame_height)
+                or np.any(np.diff(row_centers) <= 0)):
+            raise ValueError("row centers must be ordered within the frame")
+        row_boundaries = (row_centers[:-1] + row_centers[1:]) / 2
 
     data_list = [""] * mark_rows
 
@@ -601,7 +754,10 @@ def decode_marks(frame_size, mark_list, mark_array_dim, is_double_mark):
     for mark in mark_centroid_list:
         x, y = mark
         # マークがどのセルに属するか
-        row = min(mark_rows - 1, max(0, int((y/frame_height)*mark_rows)))
+        if row_boundaries is None:
+            row = min(mark_rows - 1, max(0, int((y/frame_height)*mark_rows)))
+        else:
+            row = int(np.searchsorted(row_boundaries, y, side="right"))
         col = min(mark_cols - 1, max(0, int((x/frame_width)*mark_cols)))
         if is_double_mark:
             # ダブルマークを許可
