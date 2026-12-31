@@ -389,6 +389,36 @@ def auto_frame_edges(gray):
     return cv2.Canny(gray, high * 0.4, high)
 
 
+def _sort_frames_reading_order(contours):
+    rows = []
+    for contour in sorted(contours, key=lambda frame: np.min(frame[:, 1])):
+        top = float(np.min(contour[:, 1]))
+        bottom = float(np.max(contour[:, 1]))
+        height = max(1.0, bottom - top)
+        matching_rows = []
+        for row in rows:
+            overlap = min(bottom, row["bottom"]) - max(top, row["top"])
+            row_height = max(1.0, row["bottom"] - row["top"])
+            overlap_ratio = max(0.0, overlap) / min(height, row_height)
+            if overlap_ratio >= 0.5:
+                matching_rows.append((overlap_ratio, row))
+
+        if matching_rows:
+            row = max(matching_rows, key=lambda match: match[0])[1]
+            row["contours"].append(contour)
+            row["top"] = float(np.median([np.min(frame[:, 1]) for frame in row["contours"]]))
+            row["bottom"] = float(np.median([np.max(frame[:, 1]) for frame in row["contours"]]))
+        else:
+            rows.append({"top": top, "bottom": bottom, "contours": [contour]})
+
+    rows.sort(key=lambda row: row["top"])
+    return [
+        frame
+        for row in rows
+        for frame in sorted(row["contours"], key=lambda item: np.min(item[:, 0]))
+    ]
+
+
 def find_frames_orig(img, include_nested=False):
     ### フレーム(マーク領域)の検出
 
@@ -443,12 +473,7 @@ def find_frames_orig(img, include_nested=False):
         if cnt_list:
             break
 
-    cnt_list = sorted(cnt_list,
-                      key=lambda contour: (
-                          np.min(contour[:, 1]),
-                          np.min(contour[:, 0]),
-                      ))
-    return cnt_list
+    return _sort_frames_reading_order(cnt_list)
 
 def detect_aruco_markers(img):
     """Detect markers at a maximum image dimension of 1000 pixels."""
@@ -534,7 +559,7 @@ def find_frames(img, filter_non_mark_frames=True):
     if filter_non_mark_frames:
         cnt_list = [frame for frame in cnt_list if contains_mark_symbols(img, frame)]
 
-    return cnt_list
+    return _sort_frames_reading_order(cnt_list)
 
 
 def trim_question_number_column(image, frame):
