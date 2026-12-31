@@ -125,6 +125,28 @@ def test_find_frames_sorts_overlapping_frames_left_to_right(monkeypatch):
     assert [int(frame[:, 1].min()) for frame in frames] == [10, 9, 100]
 
 
+def test_find_frames_reuses_mark_symbol_result_for_untrimmed_frame(monkeypatch):
+    frame = np.array([[10, 10], [90, 10], [90, 90], [10, 90]], dtype=np.int32)
+    calls = []
+    monkeypatch.setattr(
+        main, "detect_aruco_markers",
+        lambda image: ([], np.empty((0, 1), dtype=np.int32)),
+    )
+    monkeypatch.setattr(main, "find_frames_orig",
+                        lambda image, include_nested: [frame])
+    monkeypatch.setattr(
+        main, "contains_mark_symbols",
+        lambda image, candidate: calls.append(candidate) or True,
+    )
+    monkeypatch.setattr(main, "trim_question_number_column",
+                        lambda image, candidate: candidate)
+
+    frames = main.find_frames(np.full((100, 100, 3), 255, dtype=np.uint8))
+
+    assert len(frames) == 1
+    assert len(calls) == 1
+
+
 def test_find_frames_without_markers_excludes_name_box():
     with pymupdf.open(FIXTURES / "answer_sheet_scan_no_aruco.pdf") as document:
         image = main.correct_tilt(main.get_image_from_pdf(document, 1))

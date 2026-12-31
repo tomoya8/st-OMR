@@ -5,7 +5,6 @@ import numpy as np
 import pandas as pd
 import pymupdf
 import cv2
-from cv2 import aruco
 import imutils
 from imutils.perspective import four_point_transform, order_points
 from scipy.ndimage import gaussian_filter1d
@@ -42,7 +41,6 @@ def main():
                                    https://github.com/tomoya8/st-OMR
                                    
                                    Copyright (c) 2024 Tomoya Konishi. MIT License."""})
-    st.markdown(const.STYLE, unsafe_allow_html=True)
     st.title('st-OMR - マークシートリーダー')
 
     st.sidebar.write("## ● マークシート")
@@ -560,16 +558,24 @@ def find_frames(img, filter_non_mark_frames=True):
                 ], dtype=np.int32)
                 cnt_list.append(contour)
 
-    if not cnt_list:
-        cnt_list = find_frames_orig(img, include_nested=True)
-        cnt_list = [
-            trim_question_number_column(img, frame)
-            if contains_mark_symbols(img, frame) else frame
-            for frame in cnt_list
-        ]
-
-    if filter_non_mark_frames:
-        cnt_list = [frame for frame in cnt_list if contains_mark_symbols(img, frame)]
+    if cnt_list:
+        if filter_non_mark_frames:
+            cnt_list = [frame for frame in cnt_list if contains_mark_symbols(img, frame)]
+    else:
+        candidates = []
+        for frame in find_frames_orig(img, include_nested=True):
+            has_mark_symbols = contains_mark_symbols(img, frame)
+            candidate = (
+                trim_question_number_column(img, frame)
+                if has_mark_symbols else frame
+            )
+            if filter_non_mark_frames:
+                if candidate is not frame:
+                    has_mark_symbols = contains_mark_symbols(img, candidate)
+                if not has_mark_symbols:
+                    continue
+            candidates.append(candidate)
+        cnt_list = candidates
 
     return _sort_frames_reading_order(cnt_list)
 
