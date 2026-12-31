@@ -11,6 +11,13 @@ python -m pip install -r requirements.txt
 streamlit run src/app.py
 ```
 
+uvを使う場合:
+
+```bash
+uv sync --group dev
+uv run streamlit run src/app.py
+```
+
 ## マーク数設定
 
 サイドバーの「各フレームのマーク数」には、表示中のページの検出枠内の画像から
@@ -35,6 +42,8 @@ ArUcoマーカーがない場合は罫線から解答枠を検出し、問題番
 python -m pip install pytest
 pytest
 ```
+
+uv環境では `uv run pytest` で実行できます。
 
 `tests/fixtures/` のサブディレクトリを含む全画像とPDFの全ページを対象に、
 ArUcoマーカーと解答枠の検出、およびマーク読み取り結果の形状を検証します。
