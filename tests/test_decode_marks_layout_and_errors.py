@@ -5,6 +5,7 @@ from omr import main
 
 
 def test_decode_marks_maps_centroid_to_layout():
+    # マークの重心位置が、指定した行・列レイアウトの解答番号へ変換されることを検証する。
     marks = [
         np.array([[[10.0, 10.0]]]),
         np.array([[[30.0, 10.0]]]),
@@ -16,6 +17,7 @@ def test_decode_marks_maps_centroid_to_layout():
 
 
 def test_decode_marks_detects_double_mark():
+    # ダブルマークが無効な設定の場合、解答を "X" と判定することを検証する。
     marks = [
         np.array([[[5.0, 5.0]]]),
         np.array([[[15.0, 5.0]]]),
@@ -27,5 +29,6 @@ def test_decode_marks_detects_double_mark():
 
 
 def test_decode_marks_rejects_too_many_columns():
+    # 許可範囲を超える列数では、設定エラーとして ValueError を発生させることを検証する。
     with pytest.raises(ValueError):
         main.decode_marks((20.0, 20.0), [], (1, 11), True)
