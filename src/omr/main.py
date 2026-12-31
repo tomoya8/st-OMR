@@ -172,14 +172,14 @@ def main():
         csv_bytes, result_pdf_bytes = batch_result
         threshold = "auto" if config["threshold"] == 0 else config["threshold"]
         st.download_button(
-            "マーク結果一覧をダウンロード",
+            "📊 CSVをダウンロード",
             data=csv_bytes,
             file_name=file_path.name.replace(
                 ".pdf", f"_OMR{threshold}_{config['mark_small_lim']}.csv"),
             mime="text/csv",
         )
         st.download_button(
-            "マーク検出画像をダウンロード",
+            "📄 PDFをダウンロード",
             data=result_pdf_bytes,
             file_name=file_path.name.replace(
                 ".pdf", f"_OMR{threshold}_{config['mark_small_lim']}.pdf"),
