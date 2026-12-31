@@ -146,16 +146,30 @@ def main():
         else:
             config["dim_list"] = dimensions
 
-    download_button = st.sidebar.button("全てのシートを一括処理 🚀", disabled=config["dim_list"] is None)
+    batch_result_key = (
+        file_path.file_id,
+        config["threshold"],
+        config["mark_small_lim"],
+        config["is_double_mark"],
+        config["filter_non_mark_frames"],
+        tuple(config["dim_list"]) if config["dim_list"] is not None else None,
+    )
+    if st.session_state.get("batch_result_key") != batch_result_key:
+        st.session_state.pop("batch_result", None)
+        st.session_state["batch_result_key"] = batch_result_key
 
+    download_button = st.sidebar.button(
+        "全てのシートを一括処理 🚀", disabled=config["dim_list"] is None)
     if download_button:
         data_list, result_pdf_bytes = do_pdf_omr(pdf_document, config, pdf_bytes)
-
         csv_bytes = pd.DataFrame(data_list).to_csv(index=False).encode("utf-8")
-
-        st.success("全てのシートの読み取りが完了しました", icon="✅")
+        st.session_state["batch_result"] = (csv_bytes, result_pdf_bytes)
         st.balloons()
 
+    batch_result = st.session_state.get("batch_result")
+    if batch_result is not None:
+        st.success("全てのシートの読み取りが完了しました", icon="✅")
+        csv_bytes, result_pdf_bytes = batch_result
         threshold = "auto" if config["threshold"] == 0 else config["threshold"]
         st.download_button(
             "マーク結果一覧をダウンロード",
@@ -172,7 +186,9 @@ def main():
             mime="application/pdf",
         )
 
-        st.button('戻る')
+        if st.button("戻る"):
+            st.session_state.pop("batch_result", None)
+            st.rerun()
     else:
         table, img = do_omr(image, config)
 

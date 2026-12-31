@@ -280,6 +280,39 @@ def test_do_pdf_omr_builds_output_pdf_incrementally(monkeypatch):
         assert first_page != second_page
 
 
+def test_batch_download_buttons_remain_after_download_click(monkeypatch):
+    class Upload(io.BytesIO):
+        name = "answer_sheet_scan_02.pdf"
+        file_id = "batch-download"
+
+    upload = Upload((FIXTURES / Upload.name).read_bytes())
+    batch_calls = []
+    monkeypatch.setattr(DeltaGenerator, "file_uploader", lambda *args, **kwargs: upload)
+    monkeypatch.setattr(main, "estimate_frame_dimensions",
+                        lambda image, filter_non_mark_frames=True: [(4, 10), (19, 10), (16, 10)])
+
+    def fake_batch(document, config, pdf_bytes):
+        batch_calls.append(True)
+        return [["result"]], b"%PDF-1.7 placeholder"
+
+    monkeypatch.setattr(main, "do_pdf_omr", fake_batch)
+    app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "src/app.py"),
+                            default_timeout=30).run()
+    run_button = next(button for button in app.button if button.label.startswith("全てのシート"))
+
+    run_button.click().run()
+    assert len(app.get("download_button")) == 2
+    app.get("download_button")[0].click().run()
+    assert len(app.get("download_button")) == 2
+    app.get("download_button")[1].click().run()
+    assert len(app.get("download_button")) == 2
+    assert len(batch_calls) == 1
+
+    back_button = next(button for button in app.button if button.label == "戻る")
+    back_button.click().run()
+    assert not app.get("download_button")
+
+
 @pytest.mark.parametrize(
     "frame_count,dimension_count",
     [(2, 1), (1, 2)],
