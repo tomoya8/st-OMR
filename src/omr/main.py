@@ -489,6 +489,25 @@ def find_frames(img, filter_non_mark_frames=True):
             marker_positions[int(marker_id)] = corners[0]
 
         marker_pairs = ((1, 2), (3, 4), (5, 6))
+        incomplete_pairs = [
+            (top_left_id, bottom_right_id)
+            for top_left_id, bottom_right_id in marker_pairs
+            if (top_left_id in marker_positions) != (bottom_right_id in marker_positions)
+        ]
+        if incomplete_pairs:
+            missing_ids = ", ".join(
+                str(marker_id)
+                for pair in incomplete_pairs
+                for marker_id in pair
+                if marker_id not in marker_positions
+            )
+            st.error(
+                "ArUcoマーカーのペアが不完全です。マーカーID {} が検出されませんでした。"
+                "ページを再スキャンしてください。".format(missing_ids),
+                icon="❌",
+            )
+            return []
+
         for top_left_id, bottom_right_id in marker_pairs:
             if top_left_id not in marker_positions or bottom_right_id not in marker_positions:
                 continue

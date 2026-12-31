@@ -77,6 +77,30 @@ def test_find_frames_uses_marker_pairs():
         np.testing.assert_allclose([x1, y1, x2, y2], expected, atol=8)
 
 
+def test_find_frames_rejects_incomplete_marker_pair(monkeypatch):
+    marker_corners = [
+        np.array([[[10, 10], [20, 10], [20, 20], [10, 20]]], dtype=np.float32),
+        np.array([[[80, 80], [90, 80], [90, 90], [80, 90]]], dtype=np.float32),
+        np.array([[[30, 30], [40, 30], [40, 40], [30, 40]]], dtype=np.float32),
+    ]
+    marker_ids = np.array([[1], [2], [3]], dtype=np.int32)
+    errors = []
+    monkeypatch.setattr(main, "detect_aruco_markers",
+                        lambda image: (marker_corners, marker_ids))
+    monkeypatch.setattr(main.st, "error",
+                        lambda message, **kwargs: errors.append(message))
+    monkeypatch.setattr(
+        main, "find_frames_orig",
+        lambda *args, **kwargs: pytest.fail("incomplete marker pairs must stop detection"),
+    )
+
+    frames = main.find_frames(np.full((100, 100, 3), 255, dtype=np.uint8))
+
+    assert frames == []
+    assert len(errors) == 1
+    assert "マーカーID 4 が検出されませんでした" in errors[0]
+
+
 def test_find_frames_without_markers_excludes_name_box():
     with pymupdf.open(FIXTURES / "answer_sheet_scan_no_aruco.pdf") as document:
         image = main.correct_tilt(main.get_image_from_pdf(document, 1))
