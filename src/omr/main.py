@@ -61,7 +61,7 @@ def main():
 
         st.session_state.file_path = file_path
 
-        pdf_document = pymupdf.open(stream=file_path.read(), filetype="pdf")
+        pdf_document = pymupdf.open(stream=file_path.getvalue(), filetype="pdf")
         pdf_max_page = pdf_document.page_count
         if pdf_max_page > 1:
             page = st.sidebar.slider('ページ選択 [←] [→]', 1, pdf_max_page, 1,
@@ -97,17 +97,40 @@ def main():
     help = "ダブルマークの取り扱いを設定します。"
            "許可しない場合、ダブルマークは'X'として記録されます。")
 
-    str_dimensions = st.sidebar.text_input('各フレームのマーク数(行x列)', value='(4x10), (30x10), (30x10)',
+    image = get_image_from_pdf(pdf_document, page)
+    layout_source = (file_path.file_id, page)
+    if st.session_state.get("layout_source") != layout_source:
+        dimensions = estimate_frame_dimensions(image)
+        st.session_state["layout_source"] = layout_source
+        st.session_state["layout_estimation_failed"] = dimensions is None
+        st.session_state["mark_dimensions"] = (
+            ", ".join(f"({rows}x{cols})" for rows, cols in dimensions)
+            if dimensions is not None else ""
+        )
+
+    if st.session_state["layout_estimation_failed"]:
+        st.sidebar.warning("マーク数を自動推測できませんでした。各フレームの行数と列数を入力してください。")
+
+    str_dimensions = st.sidebar.text_input('各フレームのマーク数(行x列)', key="mark_dimensions",
     help = "各フレーム(解答枠)に含まれるマークの数(行x列)で指定します。"
+           "初期値は画像から推測されます。"
            "例: (4x10), (30x10), (30x10) など、"
            "左上の解答枠から右下の解答枠に向かって、"
            "解答枠の数だけカンマ区切りで入力してください。")
 
+    if not st.session_state["layout_estimation_failed"]:
+        st.sidebar.caption("ℹ️ 画像から推測した値です。プレビューを確認して必要に応じて修正してください。")
+
     # タプルのリストに変換
+    if not re.fullmatch(r'\s*\(\d+[x,]\d+\)(?:\s*,\s*\(\d+[x,]\d+\))*\s*', str_dimensions):
+        st.sidebar.error("マーク数を (行x列), (行x列) の形式で入力してください。")
+        st.stop()
     matches = re.findall(r'\((\d+)[x,](\d+)\)', str_dimensions)
     config["dim_list"] = [(int(x), int(y)) for x, y in matches]
-    if "(" in str_dimensions and not config["dim_list"]:
-        st.sidebar.error("マーク数の形式が正しくありません")
+    if any(rows <= 0 or cols <= 0 or cols > len(const.MARK_LAYOUT)
+           for rows, cols in config["dim_list"]):
+        st.sidebar.error(f"行数は1以上、列数は1〜{len(const.MARK_LAYOUT)}で入力してください。")
+        st.stop()
 
     # 処理開始
     download_button = st.sidebar.button("全てのシートを一括処理 🚀")
@@ -142,7 +165,6 @@ def main():
         st.button('戻る')
     else:
         # プレビュー
-        image = get_image_from_pdf(pdf_document, page)
         table, img = do_omr(image, config)
 
         # 加工済み画像の表示
