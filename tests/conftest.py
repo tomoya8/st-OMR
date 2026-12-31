@@ -44,12 +44,12 @@ def fixture_name(path):
 
 def load_fixture_images(path):
     if path.suffix.lower() == ".pdf":
-        from omr import main
+        from omr import processing
 
         with pymupdf.open(path) as document:
             assert document.page_count > 0
             for page in range(1, document.page_count + 1):
-                yield main.get_image_from_pdf(document, page)
+                yield processing.get_image_from_pdf(document, page)
     else:
         image = cv2.imread(str(path))
         assert image is not None, f"画像を読み込めません: {path}"

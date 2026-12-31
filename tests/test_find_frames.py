@@ -4,8 +4,7 @@ import pymupdf
 import pytest
 
 from conftest import FIXTURES
-from omr import frame_detection
-from omr import main
+from omr import frame_detection, layout, processing
 
 
 def horizontal_line_angle(image, low, high, min_length):
@@ -35,36 +34,36 @@ def test_correct_tilt_with_varied_contrast(background, line, angle):
         image, cv2.getRotationMatrix2D((450, 350), angle, 1), (900, 700),
         borderValue=(background, background, background))
 
-    assert main.find_frames_orig(image)
-    corrected = main.correct_tilt(image)
+    assert frame_detection.find_frames_orig(image)
+    corrected = frame_detection.correct_tilt(image)
     assert abs(horizontal_line_angle(corrected, 3, 10, 200)) < 0.6
 
 
 def test_correct_tilt_preserves_blank_image():
     image = np.full((200, 300, 3), 255, dtype=np.uint8)
-    assert not main.find_frames_orig(image)
-    np.testing.assert_array_equal(main.correct_tilt(image), image)
+    assert not frame_detection.find_frames_orig(image)
+    np.testing.assert_array_equal(frame_detection.correct_tilt(image), image)
 
 
 @pytest.mark.parametrize("page", [1, 2, 3])
 @pytest.mark.parametrize("reduced_contrast", [False, True])
 def test_correct_tilt_for_all_marksheet_pages(page, reduced_contrast):
     with pymupdf.open(FIXTURES / "answer_sheet_scan_skewed.pdf") as document:
-        image = main.get_image_from_pdf(document, page)
+        image = processing.get_image_from_pdf(document, page)
     if reduced_contrast:
         image = cv2.convertScaleAbs(image, alpha=0.6, beta=50)
 
     assert abs(horizontal_line_angle(image, 30, 90, 200)) > 0.7
-    corrected = main.correct_tilt(image)
+    corrected = frame_detection.correct_tilt(image)
     assert abs(horizontal_line_angle(corrected, 30, 90, 200)) < 1.0
 
 
 def test_find_frames_uses_marker_pairs():
     # マーカー ID 1～6 のペアから、解答枠の3つの領域を検出できることを検証する。
     with pymupdf.open(FIXTURES / "answer_sheet_scan_02.pdf") as document:
-        image = main.get_image_from_pdf(document, 1)
+        image = processing.get_image_from_pdf(document, 1)
 
-    frames = main.find_frames(image)
+    frames = frame_detection.find_frames(image)
 
     assert len(frames) == 3
     expected_bounds = [
@@ -88,14 +87,14 @@ def test_find_frames_rejects_incomplete_marker_pair(monkeypatch):
     errors = []
     monkeypatch.setattr(frame_detection, "detect_aruco_markers",
                         lambda image: (marker_corners, marker_ids))
-    monkeypatch.setattr(main.st, "error",
+    monkeypatch.setattr(frame_detection.st, "error",
                         lambda message, **kwargs: errors.append(message))
     monkeypatch.setattr(
         frame_detection, "find_frames_orig",
         lambda *args, **kwargs: pytest.fail("incomplete marker pairs must stop detection"),
     )
 
-    frames = main.find_frames(np.full((100, 100, 3), 255, dtype=np.uint8))
+    frames = frame_detection.find_frames(np.full((100, 100, 3), 255, dtype=np.uint8))
 
     assert frames == []
     assert len(errors) == 1
@@ -119,8 +118,8 @@ def test_find_frames_sorts_overlapping_frames_left_to_right(monkeypatch):
     )
     monkeypatch.setattr(frame_detection, "contains_mark_symbols", lambda image, frame: False)
 
-    frames = main.find_frames(np.full((160, 160, 3), 255, dtype=np.uint8),
-                              filter_non_mark_frames=False)
+    frames = frame_detection.find_frames(
+        np.full((160, 160, 3), 255, dtype=np.uint8), filter_non_mark_frames=False)
 
     assert [int(frame[:, 0].min()) for frame in frames] == [10, 100, 10]
     assert [int(frame[:, 1].min()) for frame in frames] == [10, 9, 100]
@@ -142,7 +141,7 @@ def test_find_frames_reuses_mark_symbol_result_for_untrimmed_frame(monkeypatch):
     monkeypatch.setattr(frame_detection, "trim_question_number_column",
                         lambda image, candidate: candidate)
 
-    frames = main.find_frames(np.full((100, 100, 3), 255, dtype=np.uint8))
+    frames = frame_detection.find_frames(np.full((100, 100, 3), 255, dtype=np.uint8))
 
     assert len(frames) == 1
     assert len(calls) == 1
@@ -150,10 +149,10 @@ def test_find_frames_reuses_mark_symbol_result_for_untrimmed_frame(monkeypatch):
 
 def test_find_frames_without_markers_excludes_name_box():
     with pymupdf.open(FIXTURES / "answer_sheet_scan_no_aruco.pdf") as document:
-        image = main.correct_tilt(main.get_image_from_pdf(document, 1))
+        image = frame_detection.correct_tilt(processing.get_image_from_pdf(document, 1))
 
-    candidates = main.find_frames(image, filter_non_mark_frames=False)
-    frames = main.find_frames(image)
+    candidates = frame_detection.find_frames(image, filter_non_mark_frames=False)
+    frames = frame_detection.find_frames(image)
     assert len(candidates) == 4
     assert len(frames) == 3
     assert all(not np.array_equal(frame, candidates[1]) for frame in frames)
@@ -176,37 +175,39 @@ def test_trim_number_column_preserves_frames_without_a_label_separator():
         cv2.circle(image, (40, y), 10, (0, 0, 0), 1)
         cv2.circle(image, (100, y), 10, (0, 0, 0), 1)
 
-    np.testing.assert_array_equal(main.trim_question_number_column(image, frame), frame)
+    np.testing.assert_array_equal(
+        frame_detection.trim_question_number_column(image, frame), frame)
 
     cv2.line(image, (70, 10), (70, 210), (0, 0, 0), 2)
-    np.testing.assert_array_equal(main.trim_question_number_column(image, frame), frame)
+    np.testing.assert_array_equal(
+        frame_detection.trim_question_number_column(image, frame), frame)
 
 
 def test_mark_symbol_detection_keeps_blank_and_filled_marks():
     image = np.full((160, 400, 3), 255, dtype=np.uint8)
     frame = np.array([[0, 0], [399, 0], [399, 159], [0, 159]])
     cv2.putText(image, "Name: Alice", (10, 70), cv2.FONT_HERSHEY_SIMPLEX, 1, (0, 0, 0), 2)
-    assert not main.contains_mark_symbols(image, frame)
+    assert not frame_detection.contains_mark_symbols(image, frame)
 
     image[:] = 255
     cv2.circle(image, (100, 80), 10, (180, 180, 180), 1)
     cv2.circle(image, (150, 80), 10, (0, 0, 0), -1)
-    assert main.contains_mark_symbols(image, frame)
+    assert frame_detection.contains_mark_symbols(image, frame)
 
     image[:] = 255
     cv2.circle(image, (200, 80), 10, (180, 180, 180), 1)
     square = np.array([[150, 30], [249, 30], [249, 129], [150, 129]])
-    assert main.contains_mark_symbols(image, square)
+    assert frame_detection.contains_mark_symbols(image, square)
 
 
 def test_estimate_grid_count_requires_a_visible_period():
-    assert main.estimate_grid_count(np.zeros(100), 10) is None
-    assert main.estimate_grid_count(np.ones(100), 10) is None
+    assert layout.estimate_grid_count(np.zeros(100), 10) is None
+    assert layout.estimate_grid_count(np.ones(100), 10) is None
     isolated_mark = np.zeros(100)
     isolated_mark[45:55] = 1
-    assert main.estimate_grid_count(isolated_mark, 10) is None
-    assert main.estimate_projection_centers(np.zeros(100), 10) is None
-    assert main.estimate_projection_centers(isolated_mark, 10) is None
+    assert layout.estimate_grid_count(isolated_mark, 10) is None
+    assert layout.estimate_projection_centers(np.zeros(100), 10) is None
+    assert layout.estimate_projection_centers(isolated_mark, 10) is None
 
 
 def test_row_estimation_does_not_count_an_empty_ruled_grid():
@@ -216,15 +217,15 @@ def test_row_estimation_does_not_count_an_empty_ruled_grid():
     for x in range(20, 400, 40):
         cv2.line(ink, (x, 5), (x, 155), 1, 1)
 
-    assert main.estimate_rows_without_horizontal_lines(ink) is None
+    assert layout.estimate_rows_without_horizontal_lines(ink) is None
 
 
 def test_estimate_frame_dimensions_rejects_empty_frame(monkeypatch):
     frame = np.array([[0, 0], [99, 0], [99, 99], [0, 99]])
-    monkeypatch.setattr(main, "correct_tilt", lambda image: image)
-    monkeypatch.setattr(main, "find_frames", lambda image, filter_non_mark_frames: [frame])
+    monkeypatch.setattr(processing, "correct_tilt", lambda image: image)
+    monkeypatch.setattr(processing, "find_frames", lambda image, filter_non_mark_frames: [frame])
 
     image = np.full((100, 100, 3), 255, dtype=np.uint8)
-    main.estimate_frame_dimensions.clear()
-    assert main.estimate_frame_dimensions(image) is None
-    main.estimate_frame_dimensions.clear()
+    processing.estimate_frame_dimensions.clear()
+    assert processing.estimate_frame_dimensions(image) is None
+    processing.estimate_frame_dimensions.clear()

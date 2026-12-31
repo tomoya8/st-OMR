@@ -5,7 +5,7 @@ import pytest
 
 from conftest import (EXPECTED_LAYOUTS, EXPECTED_MARKERS, FIXTURE_FILES, RESULTS, draw_marker_ids,
                       find_fixture_files, fixture_name, load_fixture_images)
-from omr import main
+from omr import frame_detection
 
 def test_fixture_expectations_cover_all_images():
     assert FIXTURE_FILES
@@ -44,7 +44,7 @@ def test_aruco_marker_detection(path):
     # 各画像・PDFで想定どおりの ArUco マーカーが検出されることを検証する。
     name = fixture_name(path)
     for page, input_image in enumerate(load_fixture_images(path), start=1):
-        marker_corners, marker_ids = main.detect_aruco_markers(input_image)
+        marker_corners, marker_ids = frame_detection.detect_aruco_markers(input_image)
 
         annotated = draw_marker_ids(input_image, marker_corners, marker_ids)
         suffix = "" if page == 1 else f".page{page}"
@@ -74,7 +74,7 @@ def test_distinct_markers_with_same_id_are_not_merged():
     image[70:150, 60:140] = cv2.cvtColor(marker, cv2.COLOR_GRAY2BGR)
     image[70:150, 300:380] = cv2.cvtColor(marker, cv2.COLOR_GRAY2BGR)
 
-    corners, ids = main.detect_aruco_markers(image)
+    corners, ids = frame_detection.detect_aruco_markers(image)
 
     assert ids.flatten().tolist() == [1, 1]
     assert len(corners) == 2
@@ -84,7 +84,7 @@ def test_no_markers():
     # マーカーがない白画像では、空のコーナーと形状 (0, 1) の ID 配列を返すことを検証する。
     image = np.full((100, 100, 3), 255, dtype=np.uint8)
 
-    corners, ids = main.detect_aruco_markers(image)
+    corners, ids = frame_detection.detect_aruco_markers(image)
 
     assert corners == []
     assert ids.shape == (0, 1)
@@ -110,6 +110,6 @@ def test_detection_uses_one_image_with_max_dimension_1000(monkeypatch, shape, ex
     monkeypatch.setattr(cv2.aruco, "ArucoDetector", RecordingDetector)
     image = np.full((*shape, 3), 255, dtype=np.uint8)
 
-    main.detect_aruco_markers(image)
+    frame_detection.detect_aruco_markers(image)
 
     assert seen_shapes == [expected_shape]
