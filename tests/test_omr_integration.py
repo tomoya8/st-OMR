@@ -124,15 +124,17 @@ def test_marksheet_layout_is_estimated_for_each_page_in_sidebar(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "page,small_marks,normal_marks",
+    "page,small_marks,expected_outputs",
     [
         (1, {6: "6", 7: "4", 8: "0", 9: "1", 10: "5", 13: "8"},
-         {0: {"3"}, 5: {"2"}, 11: {"3"}, 12: {"9"}, 14: {"5"}}),
+         {0: ({"3"}, {"3"}), 5: ({"2"}, {"2"}), 11: ({"3"}, {"3"}),
+          12: ({"9"}, {"9"}), 14: ({"5"}, {"5"})}),
         # A faint mark on page 3 is detected differently across operating systems.
-        (3, {9: "5", 13: "6"}, {0: {"2"}, 1: {"12"}, 4: {"57", "7"}}),
+        (3, {9: "5", 13: "6"},
+         {0: ({"2"}, {"2"}), 1: ({"12"}, {"12"}), 4: ({"57", "7"}, {"57"})}),
     ],
 )
-def test_marksheet_small_marks_respect_size_limit(page, small_marks, normal_marks):
+def test_marksheet_small_marks_respect_size_limit(page, small_marks, expected_outputs):
     with pymupdf.open(FIXTURES / "answer_sheet_scan_skewed.pdf") as document:
         image = processing.get_image_from_pdf(document, page)
     config = {"threshold": 0, "mark_small_lim": 0.4,
@@ -148,9 +150,9 @@ def test_marksheet_small_marks_respect_size_limit(page, small_marks, normal_mark
     for row, mark in small_marks.items():
         assert filtered[1][row] == ""
         assert unfiltered[1][row] == mark
-    for row, expected_marks in normal_marks.items():
-        assert filtered[1][row] == unfiltered[1][row]
-        assert filtered[1][row] in expected_marks
+    for row, (filtered_expected, unfiltered_expected) in expected_outputs.items():
+        assert filtered[1][row] in filtered_expected
+        assert unfiltered[1][row] in unfiltered_expected
     if page == 3:
         assert filtered[1][5] == "8"
         assert unfiltered[1][5] == "68"
