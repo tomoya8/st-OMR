@@ -28,19 +28,20 @@ def remove_lines(image):
         numpy.ndarray: 線状の領域が削除された画像。
     """
     img = image.copy()
+    height, width = img.shape[:2]
+    if height < 3 or width < 3:
+        return img
 
-    vp = np.sum((img != 0).astype(np.uint8), axis=0)
-    loc_x_spike = np.where(vp > np.max(vp[:])*0.9)[0]
-    for x in loc_x_spike:
-        line_color = (0, 0, 0)
-        cv2.line(img, (x, 0), (x, img.shape[0]), line_color, 3)
-
-    hp = np.sum((img != 0).astype(np.uint8), axis=1)
-    loc_y_spike = np.where(hp > np.max(hp[:])*0.9)[0]
-    for y in loc_y_spike:
-        line_color = (0, 0, 0)
-        cv2.line(img, (0, y), (img.shape[1], y), line_color, 3)
-
+    horizontal_length = min(width, max(3, width // 2))
+    vertical_length = min(height, max(3, height // 2))
+    horizontal_kernel = cv2.getStructuringElement(
+        cv2.MORPH_RECT, (horizontal_length, 1))
+    vertical_kernel = cv2.getStructuringElement(
+        cv2.MORPH_RECT, (1, vertical_length))
+    horizontal_lines = cv2.morphologyEx(img, cv2.MORPH_OPEN, horizontal_kernel)
+    vertical_lines = cv2.morphologyEx(img, cv2.MORPH_OPEN, vertical_kernel)
+    line_mask = cv2.bitwise_or(horizontal_lines, vertical_lines)
+    img[line_mask != 0] = 0
     return img
 
 
