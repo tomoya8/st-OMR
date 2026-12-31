@@ -11,7 +11,6 @@ from imutils.perspective import four_point_transform, order_points
 from scipy.ndimage import gaussian_filter1d
 from scipy.signal import find_peaks
 import re
-import base64
 
 # local modules
 from . import const, my_img
@@ -142,31 +141,29 @@ def main():
     download_button = st.sidebar.button("全てのシートを一括処理 🚀", disabled=config["dim_list"] is None)
 
     if download_button:
-        data_list, image_list = do_pdf_omr(pdf_document, config, pdf_bytes)
+        data_list, result_pdf_bytes = do_pdf_omr(pdf_document, config, pdf_bytes)
 
         # CSVファイルの作成
-        csv = pd.DataFrame(data_list).to_csv(index=False)
-        csv_b64 = base64.b64encode(csv.encode()).decode()
-
-        # PDFファイルの作成
-        pdf_doc = pymupdf.open()
-        for image in image_list:
-            _, jpg_buf = cv2.imencode(".jpg", image, (cv2.IMWRITE_JPEG_QUALITY, const.PDF_JPEG_QUALITY))
-            page = pdf_doc.new_page()
-            page.insert_image(page.rect, stream=jpg_buf.tobytes())
-        pdf_b64 = base64.b64encode(pdf_doc.tobytes()).decode()
+        csv_bytes = pd.DataFrame(data_list).to_csv(index=False).encode("utf-8")
 
         st.success("全てのシートの読み取りが完了しました", icon="✅")
         st.balloons()
 
-        # ダウンロードリンクの表示
         threshold = "auto" if config["threshold"] == 0 else config["threshold"]
-        st.markdown(const.RESULTS
-                    .format(csv_b64=csv_b64,
-                            csv_name=file_path.name.replace(".pdf", f"_OMR{threshold}_{config['mark_small_lim']}.csv"),
-                            pdf_b64=pdf_b64,
-                            pdf_name=file_path.name.replace(".pdf", f"_OMR{threshold}_{config['mark_small_lim']}.pdf")),
-                    unsafe_allow_html=True)
+        st.download_button(
+            "マーク結果一覧をダウンロード",
+            data=csv_bytes,
+            file_name=file_path.name.replace(
+                ".pdf", f"_OMR{threshold}_{config['mark_small_lim']}.csv"),
+            mime="text/csv",
+        )
+        st.download_button(
+            "マーク検出画像をダウンロード",
+            data=result_pdf_bytes,
+            file_name=file_path.name.replace(
+                ".pdf", f"_OMR{threshold}_{config['mark_small_lim']}.pdf"),
+            mime="application/pdf",
+        )
 
         st.button('戻る')
     else:
@@ -196,10 +193,10 @@ def do_pdf_omr(pdf_document, config, pdf_bytes):
     Returns:
         tuple: 以下を含むタプル:
             - list: 各ページのデコードされたマークのリスト。
-            - list: 各ページの処理された画像のリスト。
+        - bytes: 処理画像をまとめたPDFデータ。
     """
     data_list = []
-    image_list = []
+    result_pdf = pymupdf.open()
 
     st.html("<br/>")
     my_bar = st.progress(0.0, "Operation in progress...")
@@ -211,13 +208,18 @@ def do_pdf_omr(pdf_document, config, pdf_bytes):
         # 1次元リストに変換
         table_list = [item for sublist in table_list for item in sublist]
         data_list.append(table_list)
-        image_list.append(img)
+        encoded, jpg_buf = cv2.imencode(
+            ".jpg", img, (cv2.IMWRITE_JPEG_QUALITY, const.PDF_JPEG_QUALITY))
+        if not encoded:
+            raise RuntimeError(f"Failed to encode processed image for page {page}")
+        output_page = result_pdf.new_page()
+        output_page.insert_image(output_page.rect, stream=jpg_buf.tobytes())
         message = "Operation in progress... (page {}/{})".format(page, pdf_document.page_count)
         my_bar.progress(float(page / pdf_document.page_count), message)
 
     my_bar.progress(1.0, "Operation in progress...")
     my_bar.empty()
-    return data_list, image_list
+    return data_list, result_pdf.tobytes()
 
 
 @st.cache_data

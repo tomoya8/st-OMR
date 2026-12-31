@@ -242,6 +242,43 @@ def test_pdf_page_image_cache_uses_pdf_contents_and_page(monkeypatch):
     assert not np.array_equal(first, other_pdf_page)
 
 
+def test_do_pdf_omr_builds_output_pdf_incrementally(monkeypatch):
+    class Progress:
+        def progress(self, *args):
+            pass
+
+        def empty(self):
+            pass
+
+    input_pdf = pymupdf.open()
+    input_pdf.new_page()
+    input_pdf.new_page()
+    pdf_bytes = input_pdf.tobytes()
+    input_pdf.close()
+    monkeypatch.setattr(main.st, "html", lambda *args: None)
+    monkeypatch.setattr(main.st, "progress", lambda *args: Progress())
+    monkeypatch.setattr(
+        main,
+        "get_cached_image_from_pdf",
+        lambda pdf, page: np.full((40, 60, 3), page * 60, dtype=np.uint8),
+    )
+    monkeypatch.setattr(
+        main,
+        "do_omr",
+        lambda image, config: ([[str(int(image[0, 0, 0] // 60))]], image),
+    )
+
+    data_list, result_pdf_bytes = main.do_pdf_omr(
+        pymupdf.open(stream=pdf_bytes, filetype="pdf"), {}, pdf_bytes)
+
+    assert data_list == [["1"], ["2"]]
+    with pymupdf.open(stream=result_pdf_bytes, filetype="pdf") as result_pdf:
+        assert result_pdf.page_count == 2
+        first_page = result_pdf[0].get_pixmap().samples
+        second_page = result_pdf[1].get_pixmap().samples
+        assert first_page != second_page
+
+
 @pytest.mark.parametrize(
     "frame_count,dimension_count",
     [(2, 1), (1, 2)],
