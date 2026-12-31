@@ -282,12 +282,14 @@ def test_do_pdf_omr_builds_output_pdf_incrementally(monkeypatch):
 
 def test_batch_download_buttons_remain_after_download_click(monkeypatch):
     class Upload(io.BytesIO):
-        name = "answer_sheet_scan_02.pdf"
+        name = "answer_sheet_scan_02.PDF"
         file_id = "batch-download"
 
-    upload = Upload((FIXTURES / Upload.name).read_bytes())
+    upload = Upload((FIXTURES / "answer_sheet_scan_02.pdf").read_bytes())
+    uploads = [upload]
     batch_calls = []
-    monkeypatch.setattr(DeltaGenerator, "file_uploader", lambda *args, **kwargs: upload)
+    monkeypatch.setattr(
+        DeltaGenerator, "file_uploader", lambda *args, **kwargs: uploads[0])
     monkeypatch.setattr(main, "estimate_frame_dimensions",
                         lambda image, filter_non_mark_frames=True: [(4, 10), (19, 10), (16, 10)])
 
@@ -313,6 +315,21 @@ def test_batch_download_buttons_remain_after_download_click(monkeypatch):
     back_button = next(button for button in app.button if button.label == "戻る")
     back_button.click().run()
     assert not app.get("download_button")
+
+    next(button for button in app.button if button.label.startswith("全てのシート")).click().run()
+    assert len(app.get("download_button")) == 2
+    uploads[0] = None
+    app.run()
+    assert not app.get("download_button")
+    assert "batch_result" not in app.session_state
+    assert "batch_result_key" not in app.session_state
+    assert "file_path" not in app.session_state
+
+
+def test_download_file_name_handles_uppercase_pdf_extension():
+    assert main.build_download_file_name(
+        "answer_sheet_scan_02.PDF", "auto", 0.4, "csv"
+    ) == "answer_sheet_scan_02_OMRauto_0.4.csv"
 
 
 @pytest.mark.parametrize(

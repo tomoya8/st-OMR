@@ -8,6 +8,7 @@ import cv2
 import imutils
 from imutils.perspective import four_point_transform, order_points
 import re
+from pathlib import Path
 
 from . import const, my_img
 from .decoder import decode_marks
@@ -73,11 +74,11 @@ def main():
     help = "マークシートをスキャンしたカラーPDFファイルをアップロードしてください。")
 
     if not file_path:
+        for key in ("batch_result", "batch_result_key", "file_path"):
+            st.session_state.pop(key, None)
         st.info("マークシートを読み込んでください", icon="ℹ️")
         return
     else:
-        st.session_state.file_path = file_path
-
         pdf_bytes = file_path.getvalue()
         pdf_document = pymupdf.open(stream=pdf_bytes, filetype="pdf")
         pdf_max_page = pdf_document.page_count
@@ -187,16 +188,16 @@ def main():
             const.CSV_FILE_ICON,
             "マーク読取結果CSVダウンロード",
             csv_bytes,
-            file_path.name.replace(
-                ".pdf", f"_OMR{threshold}_{config['mark_small_lim']}.csv"),
+            build_download_file_name(
+                file_path.name, threshold, config["mark_small_lim"], "csv"),
             "text/csv",
         )
         render_download_button(
             const.PDF_FILE_ICON,
             "マーク検出結果PDFダウンロード",
             result_pdf_bytes,
-            file_path.name.replace(
-                ".pdf", f"_OMR{threshold}_{config['mark_small_lim']}.pdf"),
+            build_download_file_name(
+                file_path.name, threshold, config["mark_small_lim"], "pdf"),
             "application/pdf",
         )
 
@@ -213,6 +214,12 @@ def main():
             st.write("### マーク読み取り結果")
             df = create_results_dataframe(table)
             st.dataframe(df)
+
+
+def build_download_file_name(uploaded_name, threshold, mark_small_lim, extension):
+    return (
+        f"{Path(uploaded_name).stem}_OMR{threshold}_{mark_small_lim}.{extension}"
+    )
 
 
 def do_pdf_omr(pdf_document, config, pdf_bytes):
