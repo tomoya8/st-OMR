@@ -23,8 +23,8 @@ def test_all_fixture_images_produce_omr_results(path):
             image = cv2.resize(image, (int(width * target_height / height), target_height))
 
         estimated = main.estimate_frame_dimensions(image)
-        if estimated is not None and expected_layout is not None:
-            assert estimated == expected_layout
+        assert expected_layout is not None, f"期待するマーク数を追加してください: {name}"
+        assert estimated == expected_layout
 
         config = {"threshold": 0, "mark_small_lim": 0.4,
                   "is_double_mark": True, "dim_list": expected_layout}
@@ -32,7 +32,6 @@ def test_all_fixture_images_produce_omr_results(path):
         results, preview = main.do_omr(image, config)
         assert preview.shape == image.shape
         assert np.any(np.all(preview == (0, 255, 0), axis=2))
-        assert expected_layout is not None, f"期待するマーク数を追加してください: {name}"
         assert results is not None
         assert [len(row) for row in results] == [rows for rows, _ in expected_layout]
         main.do_omr.clear()
@@ -50,6 +49,12 @@ def test_layout_defaults_and_manual_correction_in_sidebar(monkeypatch):
     assert not app.exception
     assert app.text_input[0].value == "(4x10), (19x10), (16x10)"
     assert "初期値は画像から推測されます" in app.text_input[0].proto.help
+    threshold_checkbox = next(checkbox for checkbox in app.checkbox
+                             if checkbox.label == "画像2値化閾値の自動設定")
+    assert "傾き補正用の閾値は別に自動推定" in threshold_checkbox.proto.help
+    size_checkbox = next(checkbox for checkbox in app.checkbox
+                         if checkbox.label == "小さいマークを自動で除外")
+    assert "最大マーク輪郭の面積" in size_checkbox.proto.help
     sidebar_elements = list(app.sidebar)
     caption = next(element for element in sidebar_elements
                    if element.type == "caption" and "画像から推測した値" in element.value)
@@ -98,6 +103,88 @@ def test_layout_defaults_and_manual_correction_in_sidebar(monkeypatch):
     assert estimation_flags == [True, False]
 
 
+def test_marksheet_layout_is_estimated_for_each_page_in_sidebar(monkeypatch):
+    class Upload(io.BytesIO):
+        name = "answer_sheet_scan_skewed.pdf"
+        file_id = "marksheet"
+
+    upload = Upload((FIXTURES / Upload.name).read_bytes())
+    monkeypatch.setattr(DeltaGenerator, "file_uploader", lambda *args, **kwargs: upload)
+    app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "src/app.py"),
+                            default_timeout=30).run()
+
+    for page in (1, 2, 3):
+        if page > 1:
+            page_slider = next(slider for slider in app.slider if slider.label.startswith("ページ選択"))
+            page_slider.set_value(page).run()
+        assert not app.exception
+        assert app.text_input[0].value == "(4x10), (30x10), (30x10)"
+        assert len(app.dataframe) == 1
+        assert not any("自動推測できませんでした" in warning.value for warning in app.warning)
+
+
+@pytest.mark.parametrize(
+    "page,small_marks,normal_marks",
+    [
+        (1, {6: "6", 7: "4", 8: "0", 9: "1", 10: "5", 13: "8"},
+         {0: "3", 5: "2", 11: "3", 12: "9", 14: "5"}),
+        (3, {9: "5", 13: "6"}, {0: "2", 1: "12", 4: "57"}),
+    ],
+)
+def test_marksheet_small_marks_respect_size_limit(page, small_marks, normal_marks):
+    with pymupdf.open(FIXTURES / "answer_sheet_scan_skewed.pdf") as document:
+        image = main.get_image_from_pdf(document, page)
+    config = {"threshold": 0, "mark_small_lim": 0.4,
+              "is_double_mark": True, "dim_list": [(4, 10), (30, 10), (30, 10)]}
+
+    main.do_omr.clear()
+    filtered, _ = main.do_omr(image, config)
+    config["mark_small_lim"] = 0.0
+    main.do_omr.clear()
+    unfiltered, _ = main.do_omr(image, config)
+    main.do_omr.clear()
+
+    for row, mark in small_marks.items():
+        assert filtered[1][row] == ""
+        assert unfiltered[1][row] == mark
+    for row, mark in normal_marks.items():
+        assert filtered[1][row] == unfiltered[1][row] == mark
+    if page == 3:
+        assert filtered[1][5] == "8"
+        assert unfiltered[1][5] == "68"
+
+
+def test_mark_threshold_does_not_change_tilt_edge_input(monkeypatch):
+    with pymupdf.open(FIXTURES / "answer_sheet_scan_skewed.pdf") as document:
+        image = main.get_image_from_pdf(document, 1)
+    edge_inputs, mark_thresholds = [], []
+    auto_frame_edges = main.auto_frame_edges
+    threshold_image = main.threshold_image
+
+    def capture_edges(gray):
+        edge_inputs.append(gray.copy())
+        return auto_frame_edges(gray)
+
+    def capture_threshold(frame, threshold):
+        mark_thresholds.append(threshold)
+        return threshold_image(frame, threshold)
+
+    monkeypatch.setattr(main, "auto_frame_edges", capture_edges)
+    monkeypatch.setattr(main, "threshold_image", capture_threshold)
+    config = {"mark_small_lim": 0.4, "is_double_mark": True,
+              "dim_list": [(4, 10), (30, 10), (30, 10)]}
+    for threshold in (0, 150):
+        main.do_omr.clear()
+        main.find_marks.clear()
+        main.do_omr(image, {**config, "threshold": threshold})
+    main.do_omr.clear()
+    main.find_marks.clear()
+
+    assert len(edge_inputs) == 2
+    np.testing.assert_array_equal(edge_inputs[0], edge_inputs[1])
+    assert mark_thresholds == [0, 0, 0, 150, 150, 150]
+
+
 def test_preview_is_available_when_no_frames_are_detected(monkeypatch):
     monkeypatch.setattr(main, "correct_tilt", lambda image: image.copy())
     monkeypatch.setattr(main, "find_frames", lambda image, filter_non_mark_frames: [])
@@ -143,12 +230,12 @@ def test_markerless_pdf_decodes_marks_inside_trimmed_frames():
     results, _ = main.do_omr(image, config)
 
     assert results[0] == ["5", "9", "0", "1"]
-    assert results[1] == ["15", "2", "6", "3", "8", "3", "7"] + [""] * 23
-    assert results[2] == [
+    assert results[1] == [
         "1", "2", "3", "4", "5", "6", "7", "8", "9", "0",
         "1", "2", "3", "4", "5", "67", "8", "9", "0", "1",
         "2", "3", "4", "5", "6", "7", "8", "90", "12", "24",
     ]
+    assert results[2] == ["15", "2", "6", "3", "8", "3", "7"] + [""] * 23
 
 
 def test_markerless_pdf_shows_estimated_layout_in_sidebar(monkeypatch):
@@ -163,8 +250,8 @@ def test_markerless_pdf_shows_estimated_layout_in_sidebar(monkeypatch):
 
     assert not app.exception
     assert app.text_input[0].value == "(4x10), (30x10), (30x10)"
-    assert app.dataframe[0].value.iloc[2, 18] == "0"
-    assert app.dataframe[0].value.iloc[2, 19] == "1"
+    assert app.dataframe[0].value.iloc[1, 18] == "0"
+    assert app.dataframe[0].value.iloc[1, 19] == "1"
 
 
 def test_answer_sheet_pdf_is_decoded_to_expected_marks():

@@ -1,9 +1,61 @@
 import cv2
 import numpy as np
 import pymupdf
+import pytest
 
 from conftest import FIXTURES
 from omr import main
+
+
+def horizontal_line_angle(image, low, high, min_length):
+    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+    height, width = gray.shape
+    margin_y, margin_x = round(height * 0.115), round(width * 0.115)
+    gray = gray[margin_y:-margin_y, margin_x:-margin_x]
+    lines = cv2.HoughLinesP(
+        cv2.Canny(gray, low, high), 1, np.pi / 1800, 60,
+        minLineLength=min_length, maxLineGap=20)
+    assert lines is not None
+    angles = []
+    for x1, y1, x2, y2 in lines.reshape(-1, 4):
+        angle = (np.degrees(np.arctan2(y2 - y1, x2 - x1)) + 90) % 180 - 90
+        if abs(angle) < 10:
+            angles.append(angle)
+    assert angles
+    return float(np.median(angles))
+
+
+@pytest.mark.parametrize("background,line", [(255, 0), (255, 220), (190, 150), (245, 235)])
+@pytest.mark.parametrize("angle", [-5, 5])
+def test_correct_tilt_with_varied_contrast(background, line, angle):
+    image = np.full((700, 900, 3), background, dtype=np.uint8)
+    cv2.rectangle(image, (150, 100), (750, 600), (line, line, line), 4)
+    image = cv2.warpAffine(
+        image, cv2.getRotationMatrix2D((450, 350), angle, 1), (900, 700),
+        borderValue=(background, background, background))
+
+    assert main.find_frames_orig(image)
+    corrected = main.correct_tilt(image)
+    assert abs(horizontal_line_angle(corrected, 3, 10, 200)) < 0.6
+
+
+def test_correct_tilt_preserves_blank_image():
+    image = np.full((200, 300, 3), 255, dtype=np.uint8)
+    assert not main.find_frames_orig(image)
+    np.testing.assert_array_equal(main.correct_tilt(image), image)
+
+
+@pytest.mark.parametrize("page", [1, 2, 3])
+@pytest.mark.parametrize("reduced_contrast", [False, True])
+def test_correct_tilt_for_all_marksheet_pages(page, reduced_contrast):
+    with pymupdf.open(FIXTURES / "answer_sheet_scan_skewed.pdf") as document:
+        image = main.get_image_from_pdf(document, page)
+    if reduced_contrast:
+        image = cv2.convertScaleAbs(image, alpha=0.6, beta=50)
+
+    assert abs(horizontal_line_angle(image, 30, 90, 200)) > 0.7
+    corrected = main.correct_tilt(image)
+    assert abs(horizontal_line_angle(corrected, 30, 90, 200)) < 1.0
 
 
 def test_find_frames_uses_marker_pairs():
@@ -35,9 +87,9 @@ def test_find_frames_without_markers_excludes_name_box():
     assert len(frames) == 3
     assert all(not np.array_equal(frame, candidates[1]) for frame in frames)
     expected_bounds = [
-        (150, 209, 605, 375),
-        (741, 555, 1221, 1742),
-        (156, 567, 635, 1754),
+        (166, 204, 622, 367),
+        (162, 564, 621, 1743),
+        (749, 565, 1207, 1745),
     ]
     for frame, expected in zip(frames, expected_bounds):
         x1, y1 = frame.min(axis=0)
@@ -84,6 +136,16 @@ def test_estimate_grid_count_requires_a_visible_period():
     assert main.estimate_grid_count(isolated_mark, 10) is None
     assert main.estimate_projection_centers(np.zeros(100), 10) is None
     assert main.estimate_projection_centers(isolated_mark, 10) is None
+
+
+def test_row_estimation_does_not_count_an_empty_ruled_grid():
+    ink = np.zeros((160, 400), dtype=np.float32)
+    for y in (5, 40, 80, 120, 155):
+        cv2.line(ink, (5, y), (395, y), 1, 2)
+    for x in range(20, 400, 40):
+        cv2.line(ink, (x, 5), (x, 155), 1, 1)
+
+    assert main.estimate_rows_without_horizontal_lines(ink) is None
 
 
 def test_estimate_frame_dimensions_rejects_empty_frame(monkeypatch):

@@ -80,19 +80,25 @@ def main():
                                       help = "プレビュー画像の表示サイズを調整します。")
 
     st.sidebar.write("## ● マーク検出設定")
-    if st.sidebar.checkbox('画像2値化閾値の自動設定', value=True, help = "チェックをはずすとスライダーで設定可能"):
+    if st.sidebar.checkbox('画像2値化閾値の自動設定', value=True,
+                           help="マーク検出用の閾値を各枠の画像から自動推定します。"
+                                "チェックを外すと手動で設定できます。"
+                                "傾き補正用の閾値は別に自動推定します。"):
         config["threshold"] = 0
     else:
         config["threshold"] = st.sidebar.slider('2値化閾値', 0, 255, 170,
-        help = "画像2値化の閾値を設定します。"
+        help = "マーク検出用の画像2値化の閾値を設定します。傾き補正には影響しません。"
                "値が大きいほど、より多くのマークを認識しますが、"
                "その分ノイズも拾いやすくなります。")
 
-    if st.sidebar.checkbox('小さいマークを自動で除外', value=True, help = "チェックをはずすとスライダーで設定可能"):
+    if st.sidebar.checkbox('小さいマークを自動で除外', value=True,
+                           help="各枠の最大マーク輪郭の面積に対して40%以下のマークを除外します。"
+                                "チェックを外すと比率を変更できます。"):
         config["mark_small_lim"] = 0.4
     else:
         config["mark_small_lim"] = st.sidebar.slider('許容するサイズ比（小マーク/大マーク）', 0.0, 1.0, const.DEFAULT_MARK_SMALL_LIM, step=0.05,
-        help = "小さいマークを除外するための閾値を設定します。"
+        help = "二値化・ノイズ除去後の、各枠の最大マーク輪郭の面積に対する比率です。"
+                "この比率以下のマークを除外します。"
                 "値が大きいほど、より多くの小さいマークが除外されるようになります。")
 
     config["is_double_mark"] = st.sidebar.checkbox('ダブルマークを許可', value=True,
@@ -257,7 +263,7 @@ def do_omr(_image, config):
 
         if dimensions is not None:
             rows, _ = dimensions[i]
-            row_centers = estimate_row_centers(frame_img) if rows >= 6 else None
+            row_centers = estimate_row_centers(frame_img, rows) if rows >= 6 else None
             if row_centers is not None and len(row_centers) == rows:
                 uniform_centers = (np.arange(rows) + 0.5) * frame_height / rows
                 if np.max(np.abs(row_centers - uniform_centers)) <= frame_height / rows * 0.3:
@@ -351,11 +357,12 @@ def correct_tilt(img):
     frame_list = find_frames_orig(img)
     if len(frame_list) > 0:
         max_frame = sorted(frame_list, key=cv2.contourArea, reverse=True)[0]
-        rect = cv2.minAreaRect(max_frame)
-        rot_theta = rect[-1]
-        if rot_theta < -45:
-            rot_theta = 90 + rot_theta
-        img = imutils.rotate(img, -rot_theta)
+        corners = cv2.boxPoints(cv2.minAreaRect(max_frame))
+        dx, dy = corners[1] - corners[0]
+        angle = (np.degrees(np.arctan2(dy, dx)) + 45) % 90 - 45
+        # ごく小さな傾きでは補間によるマーカーの劣化を避ける。
+        if abs(angle) >= 0.25:
+            img = imutils.rotate(img, angle)
     return img
 
 
@@ -377,7 +384,20 @@ def threshold_image(image, threshold):
     return 255 - img
 
 
-def find_frames_orig(img):
+def auto_frame_edges(gray):
+    """画像内のエッジ強度からCannyの二つの閾値を推定する。"""
+    dx = cv2.Sobel(gray, cv2.CV_16S, 1, 0)
+    dy = cv2.Sobel(gray, cv2.CV_16S, 0, 1)
+    gradients = cv2.add(cv2.convertScaleAbs(dx), cv2.convertScaleAbs(dy))
+    nonzero = gradients[gradients > 0]
+    if not nonzero.size:
+        return np.zeros_like(gray)
+    high, _ = cv2.threshold(nonzero, 0, 255, cv2.THRESH_BINARY | cv2.THRESH_OTSU)
+    high = max(10, high)
+    return cv2.Canny(gray, high * 0.4, high)
+
+
+def find_frames_orig(img, include_nested=False):
     ### フレーム(マーク領域)の検出
 
     # img = cv2.blur(img, (5, 5))
@@ -390,14 +410,23 @@ def find_frames_orig(img):
 
     img = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
     img = cv2.GaussianBlur(img, (5, 5), 5)
-    edged = imutils.auto_canny(img)
+    edged = auto_frame_edges(img)
 
-    frame_contours = cv2.findContours(edged.copy(), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-    frame_contours = imutils.grab_contours(frame_contours)
+    mode = cv2.RETR_TREE if include_nested else cv2.RETR_EXTERNAL
     cnt_list = []
-
-    if len(frame_contours) > 0:
-        for c in frame_contours:
+    for close_gaps in (False, True):
+        if close_gaps:
+            edged = cv2.morphologyEx(edged, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
+        frame_contours, hierarchy = cv2.findContours(edged, mode, cv2.CHAIN_APPROX_SIMPLE)
+        if hierarchy is None:
+            continue
+        accepted = set()
+        for index, c in enumerate(frame_contours):
+            parent = hierarchy[0, index, 3]
+            while parent != -1 and parent not in accepted:
+                parent = hierarchy[0, parent, 3]
+            if parent != -1:
+                continue
             # 小さい領域は無視
             if cv2.contourArea(c) < img.shape[0] * img.shape[1] * const.IGNORE_FRAMES_SMALLER_THAN:
                 continue
@@ -405,6 +434,12 @@ def find_frames_orig(img):
             peri = cv2.arcLength(c, True)
             approx = cv2.approxPolyDP(c, 0.02 * peri, True)
             if len(approx) == 4:
+                if close_gaps:
+                    # 連結時に複数の罫線がつながった歪んだ領域を除外する。
+                    _, (width, height), _ = cv2.minAreaRect(approx)
+                    if not width or not height or cv2.contourArea(approx) < width * height * 0.95:
+                        continue
+                accepted.add(index)
                 # sort the approx points starting from the top-left
                 # x座標とy座標の和が最小の点を左上にする
                 w = [i[0][0]+i[0][1] for i in approx]
@@ -413,6 +448,8 @@ def find_frames_orig(img):
                 idx_list = idx_list[idx:] + idx_list[:idx]
                 approx = approx[idx_list]
                 cnt_list.append(approx.reshape(4, 2))
+        if cnt_list:
+            break
 
     cnt_list = sorted(cnt_list,
                       key=lambda contour: (
@@ -476,7 +513,7 @@ def find_frames(img, filter_non_mark_frames=True):
                 cnt_list.append(contour)
 
     if not cnt_list:
-        cnt_list = find_frames_orig(img)
+        cnt_list = find_frames_orig(img, include_nested=True)
         cnt_list = [
             trim_question_number_column(img, frame)
             if contains_mark_symbols(img, frame) else frame
@@ -579,8 +616,28 @@ def estimate_frame_dimensions(image, filter_non_mark_frames=True):
 
         rows = estimate_grid_count(ink.sum(axis=1), min(100, ink.shape[0] // 10))
         row_centers = estimate_projection_centers(ink.sum(axis=1), min(100, ink.shape[0] // 10))
+        edge_peaks = False
+        if row_centers is not None:
+            spacing = np.median(np.diff(row_centers))
+            edge_peaks = (row_centers[0] < spacing * 0.2
+                          and ink.shape[0] - 1 - row_centers[-1] < spacing * 0.2)
+        if row_centers is None or edge_peaks:
+            previous_centers = row_centers
+            row_centers = None
+            # 濃く塗られたマークが薄い印刷の行ピークを埋もれさせる場合に再推測する。
+            light_ink = frame_ink(warped, light_only=True)
+            if light_ink is not None:
+                light_centers = estimate_projection_centers(
+                    light_ink.sum(axis=1), min(100, light_ink.shape[0] // 10))
+                if (light_centers is not None
+                        and (rows is None or abs(rows - len(light_centers)) <= 1)
+                        and (previous_centers is None
+                             or abs(len(previous_centers) - len(light_centers)) <= 1)):
+                    row_centers = light_centers
         if row_centers is not None and (rows is None or abs(rows - len(row_centers)) <= 1):
             rows = len(row_centers)
+        if rows is None:
+            rows = estimate_rows_without_horizontal_lines(ink)
         cols = estimate_grid_count(ink.sum(axis=0), len(const.MARK_LAYOUT))
         if rows is None or cols is None:
             return None
@@ -588,21 +645,45 @@ def estimate_frame_dimensions(image, filter_non_mark_frames=True):
     return dimensions
 
 
-def frame_ink(image):
+def frame_ink(image, light_only=False):
     gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
-    if min(gray.shape) <= 10:
+    margin = 10 if light_only else 5
+    if min(gray.shape) <= margin * 2:
         return None
-    ink = (gray < 225).astype(np.float32)
-    ink[:5, :] = ink[-5:, :] = 0
-    ink[:, :5] = ink[:, -5:] = 0
+    ink = ((gray < 225) & (gray >= 120) if light_only else gray < 225).astype(np.float32)
+    ink[:margin, :] = ink[-margin:, :] = 0
+    ink[:, :margin] = ink[:, -margin:] = 0
     return ink
 
 
-def estimate_row_centers(image):
-    ink = frame_ink(image)
-    if ink is None:
+def estimate_rows_without_horizontal_lines(ink):
+    """太い横罫線が行の周期を隠している場合に再推測する。"""
+    binary = ink.astype(np.uint8)
+    kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (max(3, ink.shape[1] // 8), 1))
+    lines = cv2.morphologyEx(binary, cv2.MORPH_OPEN, kernel)
+    if not np.any(lines):
         return None
-    return estimate_projection_centers(ink.sum(axis=1), min(100, ink.shape[0] // 10))
+    vertical_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (1, max(3, ink.shape[0] // 4)))
+    vertical_lines = cv2.morphologyEx(binary, cv2.MORPH_OPEN, vertical_kernel)
+    lines = cv2.max(lines, vertical_lines)
+    lines = cv2.dilate(lines, np.ones((3, 3), np.uint8))
+    projection = cv2.subtract(binary, lines).sum(axis=1)
+    max_count = min(100, ink.shape[0] // 10)
+    rows = estimate_grid_count(projection, max_count)
+    centers = estimate_projection_centers(projection, max_count)
+    if rows is None or centers is None or rows != len(centers):
+        return None
+    return rows
+
+
+def estimate_row_centers(image, row_count):
+    for light_only in (False, True):
+        ink = frame_ink(image, light_only=light_only)
+        if ink is not None:
+            centers = estimate_projection_centers(ink.sum(axis=1), min(100, ink.shape[0] // 10))
+            if centers is not None and len(centers) == row_count:
+                return centers
+    return None
 
 
 def estimate_projection_centers(projection, max_count):
