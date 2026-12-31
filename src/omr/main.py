@@ -9,7 +9,6 @@ import imutils
 from imutils.perspective import four_point_transform, order_points
 import re
 
-# local modules
 from . import const, my_img
 from .decoder import decode_marks
 from .frame_detection import (
@@ -46,7 +45,6 @@ def create_results_dataframe(table):
 def main():
     config = {}
 
-    # UIの構築
     st.set_page_config(page_title="st-OMR - マークシートリーダー", page_icon="📝",
                        layout="wide", initial_sidebar_state="expanded",
                        menu_items={"Get Help": "https://github.com/tomoya8/st-OMR",
@@ -63,7 +61,6 @@ def main():
     help = "マークシートをスキャンしたカラーPDFファイルをアップロードしてください。")
 
     if not file_path:
-        # st.sidebar.write("マークシートを読み込んでください")
         st.info("マークシートを読み込んでください", icon="ℹ️")
         return
     else:
@@ -137,7 +134,6 @@ def main():
     if not st.session_state["layout_estimation_failed"]:
         st.sidebar.caption("ℹ️ 画像から推測した値です。プレビューを確認して必要に応じて修正してください。")
 
-    # タプルのリストに変換
     config["dim_list"] = None
     if not re.fullmatch(r'\s*\(\d+[x,]\d+\)(?:\s*,\s*\(\d+[x,]\d+\))*\s*', str_dimensions):
         st.sidebar.error("マーク数を (行x列), (行x列) の形式で入力してください。")
@@ -150,13 +146,11 @@ def main():
         else:
             config["dim_list"] = dimensions
 
-    # 処理開始
     download_button = st.sidebar.button("全てのシートを一括処理 🚀", disabled=config["dim_list"] is None)
 
     if download_button:
         data_list, result_pdf_bytes = do_pdf_omr(pdf_document, config, pdf_bytes)
 
-        # CSVファイルの作成
         csv_bytes = pd.DataFrame(data_list).to_csv(index=False).encode("utf-8")
 
         st.success("全てのシートの読み取りが完了しました", icon="✅")
@@ -180,14 +174,11 @@ def main():
 
         st.button('戻る')
     else:
-        # プレビュー
         table, img = do_omr(image, config)
 
-        # 加工済み画像の表示
         st.write("### マーク検出結果プレビュー")
         st.image(cv2.cvtColor(img, cv2.COLOR_BGR2RGB), width=img_width)
 
-        # 結果の表示
         if table is not None:
             st.write("### マーク読み取り結果")
             df = create_results_dataframe(table)
@@ -206,7 +197,7 @@ def do_pdf_omr(pdf_document, config, pdf_bytes):
     Returns:
         tuple: 以下を含むタプル:
             - list: 各ページのデコードされたマークのリスト。
-        - bytes: 処理画像をまとめたPDFデータ。
+            - bytes: 処理画像をまとめたPDFデータ。
     """
     data_list = []
     result_pdf = pymupdf.open()
@@ -218,7 +209,7 @@ def do_pdf_omr(pdf_document, config, pdf_bytes):
         table_list, img = do_omr(image, config)
         if table_list is None:
             st.stop()
-        # 1次元リストに変換
+        # 1ページ分の全解答枠の結果を1行に連結する。
         table_list = [item for sublist in table_list for item in sublist]
         data_list.append(table_list)
         encoded, jpg_buf = cv2.imencode(
@@ -249,7 +240,6 @@ def do_omr(image, config):
             - list | None: 各フレームのデコード結果。設定が不足している場合はNone。
             - numpy.ndarray: 処理された画像。
     """
-    # 処理開始
     img = correct_tilt(image)
     frame_list = find_frames(img, config.get("filter_non_mark_frames", True))
     dimensions = config["dim_list"]
@@ -280,7 +270,6 @@ def do_omr(image, config):
                                 config["is_double_mark"], row_centers)
             table_list.append(data)
 
-        # 検出したマークの描画
         warped_corners = np.float32([[0, 0], [frame_width - 1, 0],
                                      [frame_width - 1, frame_height - 1], [0, frame_height - 1]])
         inverse_transform = cv2.getPerspectiveTransform(warped_corners, order_points(frame))
@@ -288,16 +277,11 @@ def do_omr(image, config):
             original_mark = cv2.perspectiveTransform(mark.astype(np.float32), inverse_transform)
             cv2.drawContours(img, [np.rint(original_mark).astype(np.int32)], -1, (0, 0, 255), 2)
 
-    # 解答枠の描画
     for i,c in enumerate(frame_list):
         cv2.drawContours(img, [c], 0, (0, 255, 0), 2)
         cv2.putText(img, str(i), (np.min(c[:,0]), np.min(c[:,1])-20), cv2.FONT_HERSHEY_SIMPLEX,
                     1, (0, 255, 0), 2)
-        # cv2.circle(img, (np.min(c[0,0]), np.min(c[0,1])), 5, (255, 0, 0), -1)
-        # cv2.circle(img, (np.min(c[1,0]), np.min(c[1,1])), 5, (0, 255, 0), -1)
-        # cv2.circle(img, (np.min(c[2,0]), np.min(c[2,1])), 5, (0, 0, 255), -1)
 
-    # 設定情報の表示
     threshold = "auto" if config["threshold"] == 0 else config["threshold"]
     mark_small_lim = f"auto({const.DEFAULT_MARK_SMALL_LIM})"\
         if config["mark_small_lim"] == const.DEFAULT_MARK_SMALL_LIM else config["mark_small_lim"]
@@ -369,16 +353,9 @@ def _warn_about_image_type(image):
 
 
 
-
-
 def threshold_image(image, threshold):
-    """
-    画像の2値化
-    :param image:
-    :param threshold: 自動設定の場合は0
-    :return:
-    """
-    img = cv2.GaussianBlur(image,(5,5),0)
+    """画像を平滑化・グレースケール化し、手動または大津法で二値化する。"""
+    img = cv2.GaussianBlur(image, (5, 5), 0)
     img = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
     if threshold == 0:
         threshold_type = cv2.THRESH_OTSU
@@ -386,19 +363,6 @@ def threshold_image(image, threshold):
         threshold_type = cv2.THRESH_BINARY
     _, img = cv2.threshold(img, threshold, 255, threshold_type)
     return 255 - img
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 
 @st.cache_data
@@ -472,13 +436,12 @@ def find_marks(image, frame, threshold, mark_small_lim):
     bin_img = cv2.erode(bin_img, kernel, iterations=2)
     bin_img = cv2.dilate(bin_img, kernel, iterations=2)
 
-    # マークの検出
     mark_contours = cv2.findContours(bin_img, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
     mark_contours = imutils.grab_contours(mark_contours)
     if len(mark_contours) == 0:
         return [], warped_img
 
-    # 線状の領域を削除
+    # 極端に細長い輪郭を除外する。
     results = []
     for c in mark_contours:
         (x, y, w, h) = cv2.boundingRect(c)
@@ -490,12 +453,12 @@ def find_marks(image, frame, threshold, mark_small_lim):
     if not mark_contours:
         return [], warped_img
 
-    # mark_small_limより小さいマークを削除
+    # 設定比率以下の小さい輪郭を除外する。
     max_area = np.max([cv2.contourArea(c) for c in mark_contours])
     mark_contours = [c for c in mark_contours
                      if cv2.contourArea(c) > max_area * mark_small_lim]
 
-    # マークの並び替え（左上から右下へ）
+    # 上から下へ、同じ高さでは左から右へ並べる。
     mark_contours = sorted(mark_contours,
                            key=lambda contour: (
                                np.mean(contour[:, 0, 1]),

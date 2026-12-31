@@ -7,6 +7,7 @@ from . import const
 
 
 def frame_ink(image, light_only=False):
+    """枠端を除いたインクマスクを返す。"""
     gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
     margin = 10 if light_only else 5
     if min(gray.shape) <= margin * 2:

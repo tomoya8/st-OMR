@@ -8,7 +8,7 @@ from . import const
 
 
 def correct_tilt(img):
-    """補助枠の輪郭から傾きを推定して補正する。"""
+    """最も大きい枠の辺から傾きを推定して補正する。"""
     frame_list = find_frames_orig(img)
     if frame_list:
         max_frame = max(frame_list, key=cv2.contourArea)
@@ -108,7 +108,7 @@ def find_frames_orig(img, include_nested=False):
 
 
 def detect_aruco_markers(img):
-    """Detect markers at a maximum image dimension of 1000 pixels."""
+    """長辺1000px以下でマーカーを検出し、座標を元画像に戻す。"""
     input_image = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
     height, width = input_image.shape
     scale = min(1.0, 1000 / max(height, width))
