@@ -46,7 +46,7 @@ def render_download_button(icon_svg, label, data, file_name, mime):
     icon_column, button_column = st.columns([0.08, 0.92])
     with icon_column:
         st.markdown(
-            '<div style="display:flex;align-items:center;height:38px">'
+            '<div style="display:flex;align-items:center;justify-content:flex-end;height:38px">'
             f'{icon_svg}</div>',
             unsafe_allow_html=True,
         )
