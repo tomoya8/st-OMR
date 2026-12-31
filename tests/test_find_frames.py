@@ -4,6 +4,7 @@ import pymupdf
 import pytest
 
 from conftest import FIXTURES
+from omr import frame_detection
 from omr import main
 
 
@@ -85,12 +86,12 @@ def test_find_frames_rejects_incomplete_marker_pair(monkeypatch):
     ]
     marker_ids = np.array([[1], [2], [3]], dtype=np.int32)
     errors = []
-    monkeypatch.setattr(main, "detect_aruco_markers",
+    monkeypatch.setattr(frame_detection, "detect_aruco_markers",
                         lambda image: (marker_corners, marker_ids))
     monkeypatch.setattr(main.st, "error",
                         lambda message, **kwargs: errors.append(message))
     monkeypatch.setattr(
-        main, "find_frames_orig",
+        frame_detection, "find_frames_orig",
         lambda *args, **kwargs: pytest.fail("incomplete marker pairs must stop detection"),
     )
 
@@ -109,14 +110,14 @@ def test_find_frames_sorts_overlapping_frames_left_to_right(monkeypatch):
     right = rectangle(100, 9)
     lower = rectangle(10, 100)
     monkeypatch.setattr(
-        main, "detect_aruco_markers",
+        frame_detection, "detect_aruco_markers",
         lambda image: ([], np.empty((0, 1), dtype=np.int32)),
     )
     monkeypatch.setattr(
-        main, "find_frames_orig",
+        frame_detection, "find_frames_orig",
         lambda image, include_nested: [right, lower, left],
     )
-    monkeypatch.setattr(main, "contains_mark_symbols", lambda image, frame: False)
+    monkeypatch.setattr(frame_detection, "contains_mark_symbols", lambda image, frame: False)
 
     frames = main.find_frames(np.full((160, 160, 3), 255, dtype=np.uint8),
                               filter_non_mark_frames=False)
@@ -129,16 +130,16 @@ def test_find_frames_reuses_mark_symbol_result_for_untrimmed_frame(monkeypatch):
     frame = np.array([[10, 10], [90, 10], [90, 90], [10, 90]], dtype=np.int32)
     calls = []
     monkeypatch.setattr(
-        main, "detect_aruco_markers",
+        frame_detection, "detect_aruco_markers",
         lambda image: ([], np.empty((0, 1), dtype=np.int32)),
     )
-    monkeypatch.setattr(main, "find_frames_orig",
+    monkeypatch.setattr(frame_detection, "find_frames_orig",
                         lambda image, include_nested: [frame])
     monkeypatch.setattr(
-        main, "contains_mark_symbols",
+        frame_detection, "contains_mark_symbols",
         lambda image, candidate: calls.append(candidate) or True,
     )
-    monkeypatch.setattr(main, "trim_question_number_column",
+    monkeypatch.setattr(frame_detection, "trim_question_number_column",
                         lambda image, candidate: candidate)
 
     frames = main.find_frames(np.full((100, 100, 3), 255, dtype=np.uint8))

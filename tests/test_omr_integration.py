@@ -9,6 +9,7 @@ from streamlit.delta_generator import DeltaGenerator
 from streamlit.testing.v1 import AppTest
 
 from conftest import EXPECTED_LAYOUTS, FIXTURES, FIXTURE_FILES, fixture_name, load_fixture_images
+from omr import frame_detection
 from omr import main
 
 
@@ -158,7 +159,7 @@ def test_mark_threshold_does_not_change_tilt_edge_input(monkeypatch):
     with pymupdf.open(FIXTURES / "answer_sheet_scan_skewed.pdf") as document:
         image = main.get_image_from_pdf(document, 1)
     edge_inputs, mark_thresholds = [], []
-    auto_frame_edges = main.auto_frame_edges
+    auto_frame_edges = frame_detection.auto_frame_edges
     threshold_image = main.threshold_image
 
     def capture_edges(gray):
@@ -169,7 +170,7 @@ def test_mark_threshold_does_not_change_tilt_edge_input(monkeypatch):
         mark_thresholds.append(threshold)
         return threshold_image(frame, threshold)
 
-    monkeypatch.setattr(main, "auto_frame_edges", capture_edges)
+    monkeypatch.setattr(frame_detection, "auto_frame_edges", capture_edges)
     monkeypatch.setattr(main, "threshold_image", capture_threshold)
     config = {"mark_small_lim": 0.4, "is_double_mark": True,
               "dim_list": [(4, 10), (30, 10), (30, 10)]}
