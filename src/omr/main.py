@@ -42,6 +42,18 @@ def create_results_dataframe(table):
     )
 
 
+def render_download_button(icon_svg, label, data, file_name, mime):
+    icon_column, button_column = st.columns([0.08, 0.92])
+    with icon_column:
+        st.markdown(
+            '<div style="display:flex;align-items:center;height:38px">'
+            f'{icon_svg}</div>',
+            unsafe_allow_html=True,
+        )
+    with button_column:
+        st.download_button(label, data=data, file_name=file_name, mime=mime)
+
+
 def main():
     config = {}
 
@@ -171,21 +183,21 @@ def main():
         st.success("全てのシートの読み取りが完了しました", icon="✅")
         csv_bytes, result_pdf_bytes = batch_result
         threshold = "auto" if config["threshold"] == 0 else config["threshold"]
-        st.download_button(
+        render_download_button(
+            const.CSV_FILE_ICON,
             "CSVをダウンロード",
-            data=csv_bytes,
-            file_name=file_path.name.replace(
+            csv_bytes,
+            file_path.name.replace(
                 ".pdf", f"_OMR{threshold}_{config['mark_small_lim']}.csv"),
-            mime="text/csv",
-            icon=":material/table_view:",
+            "text/csv",
         )
-        st.download_button(
+        render_download_button(
+            const.PDF_FILE_ICON,
             "PDFをダウンロード",
-            data=result_pdf_bytes,
-            file_name=file_path.name.replace(
+            result_pdf_bytes,
+            file_path.name.replace(
                 ".pdf", f"_OMR{threshold}_{config['mark_small_lim']}.pdf"),
-            mime="application/pdf",
-            icon=":material/picture_as_pdf:",
+            "application/pdf",
         )
 
         if st.button("戻る"):
