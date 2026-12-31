@@ -172,18 +172,20 @@ def main():
         csv_bytes, result_pdf_bytes = batch_result
         threshold = "auto" if config["threshold"] == 0 else config["threshold"]
         st.download_button(
-            "📊 CSVをダウンロード",
+            "CSVをダウンロード",
             data=csv_bytes,
             file_name=file_path.name.replace(
                 ".pdf", f"_OMR{threshold}_{config['mark_small_lim']}.csv"),
             mime="text/csv",
+            icon=":material/table_view:",
         )
         st.download_button(
-            "📄 PDFをダウンロード",
+            "PDFをダウンロード",
             data=result_pdf_bytes,
             file_name=file_path.name.replace(
                 ".pdf", f"_OMR{threshold}_{config['mark_small_lim']}.pdf"),
             mime="application/pdf",
+            icon=":material/picture_as_pdf:",
         )
 
         if st.button("戻る"):

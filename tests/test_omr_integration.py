@@ -302,8 +302,10 @@ def test_batch_download_buttons_remain_after_download_click(monkeypatch):
 
     run_button.click().run()
     assert len(app.get("download_button")) == 2
-    assert app.get("download_button")[0].label == "📊 CSVをダウンロード"
-    assert app.get("download_button")[1].label == "📄 PDFをダウンロード"
+    assert app.get("download_button")[0].label == "CSVをダウンロード"
+    assert app.get("download_button")[0].proto.icon == ":material/table_view:"
+    assert app.get("download_button")[1].label == "PDFをダウンロード"
+    assert app.get("download_button")[1].proto.icon == ":material/picture_as_pdf:"
     app.get("download_button")[0].click().run()
     assert len(app.get("download_button")) == 2
     app.get("download_button")[1].click().run()
