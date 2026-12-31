@@ -216,6 +216,32 @@ def test_do_omr_cache_is_separated_by_image_content(monkeypatch):
     assert not np.array_equal(first_preview, second_preview)
 
 
+def test_pdf_page_image_cache_uses_pdf_contents_and_page(monkeypatch):
+    pdf_bytes = (FIXTURES / "answer_sheet_scan_skewed.pdf").read_bytes()
+    other_pdf_bytes = (FIXTURES / "answer_sheet_scan_02.pdf").read_bytes()
+    rendered_pages = []
+    render_pdf_page = main._render_pdf_page
+
+    def track_render(pdf_document, page):
+        rendered_pages.append(page)
+        return render_pdf_page(pdf_document, page)
+
+    monkeypatch.setattr(main, "_render_pdf_page", track_render)
+    main._get_cached_pdf_page.clear()
+
+    first = main.get_cached_image_from_pdf(pdf_bytes, 1)
+    repeated = main.get_cached_image_from_pdf(pdf_bytes, 1)
+    next_page = main.get_cached_image_from_pdf(pdf_bytes, 2)
+    other_pdf_page = main.get_cached_image_from_pdf(other_pdf_bytes, 1)
+    main._get_cached_pdf_page.clear()
+
+    assert rendered_pages == [1, 2, 1]
+    assert first.shape[0] == main.const.OMR_IMAGE_PROCESSING_WIDTH
+    np.testing.assert_array_equal(first, repeated)
+    assert not np.array_equal(first, next_page)
+    assert not np.array_equal(first, other_pdf_page)
+
+
 @pytest.mark.parametrize(
     "frame_count,dimension_count",
     [(2, 1), (1, 2)],

@@ -57,7 +57,8 @@ def main():
     else:
         st.session_state.file_path = file_path
 
-        pdf_document = pymupdf.open(stream=file_path.getvalue(), filetype="pdf")
+        pdf_bytes = file_path.getvalue()
+        pdf_document = pymupdf.open(stream=pdf_bytes, filetype="pdf")
         pdf_max_page = pdf_document.page_count
         if pdf_max_page > 1:
             page = st.sidebar.slider('ページ選択 [←] [→]', 1, pdf_max_page, 1,
@@ -66,8 +67,6 @@ def main():
                                      [←] [→] キーでもページ移動可能です。""")
         else:
             page = 1
-
-        config["page"] = page
 
         img_width = st.sidebar.slider('表示サイズ', 0, 1000, 500, step=10,
                                       help = "プレビュー画像の表示サイズを調整します。")
@@ -102,7 +101,7 @@ def main():
         "マーク記号のない枠を除外", value=True,
         help="枠内の円形のマーク記号を調べます。必要な枠が除外された場合はチェックを外してください。")
 
-    image = get_image_from_pdf(pdf_document, page)
+    image = get_cached_image_from_pdf(pdf_bytes, page)
     layout_source = (file_path.file_id, page, config["filter_non_mark_frames"])
     if st.session_state.get("layout_source") != layout_source:
         dimensions = estimate_frame_dimensions(image, config["filter_non_mark_frames"])
@@ -143,7 +142,7 @@ def main():
     download_button = st.sidebar.button("全てのシートを一括処理 🚀", disabled=config["dim_list"] is None)
 
     if download_button:
-        data_list, image_list = do_pdf_omr(pdf_document, config)
+        data_list, image_list = do_pdf_omr(pdf_document, config, pdf_bytes)
 
         # CSVファイルの作成
         csv = pd.DataFrame(data_list).to_csv(index=False)
@@ -185,13 +184,14 @@ def main():
             st.dataframe(df)
 
 
-def do_pdf_omr(_pdf_document, config):
+def do_pdf_omr(pdf_document, config, pdf_bytes):
     """
     PDFドキュメントの全ページに対してOMR（光学マーク認識）を実行します。
 
     Args:
-        _pdf_document (fitz.Document): PDFドキュメントオブジェクト。
+        pdf_document (fitz.Document): PDFドキュメントオブジェクト。
         config (dict): OMR処理の設定を含む辞書。
+        pdf_bytes (bytes): キャッシュキーに使うPDFデータ。
 
     Returns:
         tuple: 以下を含むタプル:
@@ -203,9 +203,8 @@ def do_pdf_omr(_pdf_document, config):
 
     st.html("<br/>")
     my_bar = st.progress(0.0, "Operation in progress...")
-    for page in range(1, _pdf_document.page_count+1):
-        image = get_image_from_pdf(_pdf_document, page)
-        config["page"] = page
+    for page in range(1, pdf_document.page_count+1):
+        image = get_cached_image_from_pdf(pdf_bytes, page)
         table_list, img = do_omr(image, config)
         if table_list is None:
             st.stop()
@@ -213,8 +212,8 @@ def do_pdf_omr(_pdf_document, config):
         table_list = [item for sublist in table_list for item in sublist]
         data_list.append(table_list)
         image_list.append(img)
-        message = "Operation in progress... (page {}/{})".format(page, _pdf_document.page_count)
-        my_bar.progress(float(page / _pdf_document.page_count), message)
+        message = "Operation in progress... (page {}/{})".format(page, pdf_document.page_count)
+        my_bar.progress(float(page / pdf_document.page_count), message)
 
     my_bar.progress(1.0, "Operation in progress...")
     my_bar.empty()
@@ -307,9 +306,24 @@ def get_image_from_pdf(pdf_document, page):
         numpy.ndarray: 読み込まれた画像。
     """
 
-    # https://note.com/jolly_ixia1223/n/n499b3480fedc
-    # https://qiita.com/inoshun/items/ded26487bf0065794d2c
+    image = _render_pdf_page(pdf_document, page)
+    _warn_about_image_type(image)
+    return image
 
+
+@st.cache_data(max_entries=8)
+def _get_cached_pdf_page(pdf_bytes, page):
+    with pymupdf.open(stream=pdf_bytes, filetype="pdf") as pdf_document:
+        return _render_pdf_page(pdf_document, page)
+
+
+def get_cached_image_from_pdf(pdf_bytes, page):
+    image = _get_cached_pdf_page(pdf_bytes, page)
+    _warn_about_image_type(image)
+    return image
+
+
+def _render_pdf_page(pdf_document, page):
     if page < 1 or page > pdf_document.page_count:
         raise ValueError("Page number is outside the PDF page range")
 
@@ -327,20 +341,16 @@ def get_image_from_pdf(pdf_document, page):
     margin_w, margin_h = img.shape[1]*0.05, img.shape[0]*0.03
     img = img[int(margin_h):int(-margin_h), int(margin_w):int(-margin_w)]
 
-    if my_img.is_binary_image(img):
-        st.warning("2値化された画像です。なるべくカラーで読み込んでください。", icon="⚠️")
-
-    elif my_img.is_gray_image(img):
-        st.warning("グレースケール画像です。なるべくカラーで読み込んでください。", icon="⚠️")
-        # st.warning("グレースケール画像です。なるべくカラーで読み込んでください。", icon=":material/warning:")
-
-    # elif my_img.is_color_image(img):
-    #    st.write("カラー画像です。")
-
     width = const.OMR_IMAGE_PROCESSING_WIDTH
-    img = cv2.resize(img, (int(img.shape[1]*width/img.shape[0]), width))
-
+    img = cv2.resize(img, (int(img.shape[1] * width / img.shape[0]), width))
     return img
+
+
+def _warn_about_image_type(image):
+    if my_img.is_binary_image(image):
+        st.warning("2値化された画像です。なるべくカラーで読み込んでください。", icon="⚠️")
+    elif my_img.is_gray_image(image):
+        st.warning("グレースケール画像です。なるべくカラーで読み込んでください。", icon="⚠️")
 
 
 def correct_tilt(img):
