@@ -199,6 +199,23 @@ def test_preview_is_available_when_no_frames_are_detected(monkeypatch):
     main.do_omr.clear()
 
 
+def test_do_omr_cache_is_separated_by_image_content(monkeypatch):
+    monkeypatch.setattr(main, "correct_tilt", lambda image: image.copy())
+    monkeypatch.setattr(main, "find_frames",
+                        lambda image, filter_non_mark_frames: [])
+    config = {"threshold": 0, "mark_small_lim": 0.4,
+              "is_double_mark": True, "dim_list": None}
+
+    main.do_omr.clear()
+    _, first_preview = main.do_omr(
+        np.full((100, 100, 3), 255, dtype=np.uint8), config)
+    _, second_preview = main.do_omr(
+        np.full((100, 100, 3), 128, dtype=np.uint8), config)
+    main.do_omr.clear()
+
+    assert not np.array_equal(first_preview, second_preview)
+
+
 def test_decoding_and_preview_use_perspective_corrected_coordinates(monkeypatch):
     frame = np.array([[30, 20], [130, 20], [190, 120], [90, 120]], dtype=np.int32)
     mark = np.array([[[64, 49]], [[66, 49]], [[66, 51]], [[64, 51]]], dtype=np.int32)

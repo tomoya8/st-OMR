@@ -4,6 +4,20 @@ version = "0.1.0"
 description = "Streamlit-based optical mark recognition application"
 requires-python = ">=3.11"
 license = "MIT"
+dependencies = [
+    "streamlit>=1.38.0",
+    "opencv-contrib-python>=4.10.0",
+    "imutils>=0.5.4",
+    "PyMuPDF>=1.24.10",
+    "pandas>=2.2.0",
+    "numpy>=1.26.0",
+    "scipy>=1.14.0",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.0",
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

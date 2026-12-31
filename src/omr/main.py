@@ -55,12 +55,6 @@ def main():
         st.info("マークシートを読み込んでください", icon="ℹ️")
         return
     else:
-        try:
-            if st.session_state.file_path != file_path:
-                st.cache_data.clear()
-        except AttributeError:
-            pass
-
         st.session_state.file_path = file_path
 
         pdf_document = pymupdf.open(stream=file_path.getvalue(), filetype="pdf")
@@ -73,7 +67,6 @@ def main():
         else:
             page = 1
 
-        # do_omr()の @st.cache_data を正常に動作させるために追加
         config["page"] = page
 
         img_width = st.sidebar.slider('表示サイズ', 0, 1000, 500, step=10,
@@ -192,7 +185,6 @@ def main():
             st.dataframe(df)
 
 
-@st.cache_data
 def do_pdf_omr(_pdf_document, config):
     """
     PDFドキュメントの全ページに対してOMR（光学マーク認識）を実行します。
@@ -230,12 +222,12 @@ def do_pdf_omr(_pdf_document, config):
 
 
 @st.cache_data
-def do_omr(_image, config):
+def do_omr(image, config):
     """
     画像に対してOMR（光学マーク認識）を実行します。
 
     Args:
-        _image (numpy.ndarray): 入力画像。
+        image (numpy.ndarray): 入力画像。
         config (dict): OMR処理の設定を含む辞書。
 
     Returns:
@@ -244,7 +236,7 @@ def do_omr(_image, config):
             - numpy.ndarray: 処理された画像。
     """
     # 処理開始
-    img = correct_tilt(_image)
+    img = correct_tilt(image)
     frame_list = find_frames(img, config.get("filter_non_mark_frames", True))
     dimensions = config["dim_list"]
 
