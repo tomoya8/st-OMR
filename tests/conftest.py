@@ -1,17 +1,57 @@
+import mimetypes
 from pathlib import Path
 
 import cv2
 import numpy as np
+import pymupdf
 
 
 FIXTURES = Path(__file__).parent / "fixtures"
+
+
+def find_fixture_files(directory):
+    return tuple(sorted(
+        path for path in directory.rglob("*")
+        if path.is_file() and (
+            path.suffix.lower() == ".pdf"
+            or (mimetypes.guess_type(path.name)[0] or "").startswith("image/")
+        )
+    ))
+
+
+FIXTURE_FILES = find_fixture_files(FIXTURES)
 RESULTS = Path(__file__).resolve().parent.parent / "test-results" / "aruco"
 YAMABUKI = (27, 177, 255)
 EXPECTED_MARKERS = {
     "answer_sheet_scan.jpg": {1, 2, 3, 4, 5, 6},
     "answer_sheet_scan.pdf": {1, 2, 3, 4, 5, 6},
     "answer_sheet_scan_02.pdf": {1, 2, 3, 4, 5, 6},
+    "answer_sheet_scan_no_aruco.pdf": set(),
 }
+EXPECTED_LAYOUTS = {
+    "answer_sheet_scan.jpg": [(4, 10), (19, 10), (16, 10)],
+    "answer_sheet_scan.pdf": [(4, 10), (30, 10), (30, 10)],
+    "answer_sheet_scan_02.pdf": [(4, 10), (19, 10), (16, 10)],
+    "answer_sheet_scan_no_aruco.pdf": [(4, 10), (30, 10), (30, 10)],
+}
+
+
+def fixture_name(path):
+    return path.relative_to(FIXTURES).as_posix()
+
+
+def load_fixture_images(path):
+    if path.suffix.lower() == ".pdf":
+        from omr import main
+
+        with pymupdf.open(path) as document:
+            assert document.page_count > 0
+            for page in range(1, document.page_count + 1):
+                yield main.get_image_from_pdf(document, page)
+    else:
+        image = cv2.imread(str(path))
+        assert image is not None, f"画像を読み込めません: {path}"
+        yield image
 
 
 def draw_marker_ids(image, corners, ids):

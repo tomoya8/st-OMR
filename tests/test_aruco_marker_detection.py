@@ -3,43 +3,67 @@ import numpy as np
 import pymupdf
 import pytest
 
-from conftest import EXPECTED_MARKERS, FIXTURES, RESULTS, draw_marker_ids
+from conftest import (EXPECTED_LAYOUTS, EXPECTED_MARKERS, FIXTURE_FILES, RESULTS, draw_marker_ids,
+                      find_fixture_files, fixture_name, load_fixture_images)
 from omr import main
 
-def test_all_fixture_files_have_expected_markers():
-    # fixtures ディレクトリに想定外の画像や不足がないことを検証する。
-    assert {path.name for path in FIXTURES.iterdir() if path.is_file()} == set(EXPECTED_MARKERS)
+def test_fixture_expectations_cover_all_images():
+    assert FIXTURE_FILES
+    names = {fixture_name(path) for path in FIXTURE_FILES}
+    assert names == set(EXPECTED_MARKERS)
+    assert names == set(EXPECTED_LAYOUTS)
 
 
-@pytest.mark.parametrize("filename, expected_ids", EXPECTED_MARKERS.items())
-def test_aruco_marker_detection(filename, expected_ids):
-    # 各画像・PDFから ArUco マーカー ID 1～6 を検出できることを検証する。
-    path = FIXTURES / filename
-    if path.suffix == ".pdf":
-        with pymupdf.open(path) as document:
-            assert document.page_count == 1
-            input_image = main.get_image_from_pdf(document, 1)
-    else:
-        input_image = cv2.imread(str(path))
-        assert input_image is not None
+def test_fixture_discovery_includes_nested_images_and_pdfs(tmp_path):
+    nested = tmp_path / "nested"
+    nested.mkdir()
+    files = [tmp_path / "sheet.JPG", nested / "sheet.png", nested / "sheet.pdf"]
+    for path in files:
+        path.touch()
+    (tmp_path / "notes.txt").touch()
 
-    marker_corners, marker_ids = main.detect_aruco_markers(input_image)
+    assert set(find_fixture_files(tmp_path)) == set(files)
 
-    annotated = draw_marker_ids(input_image, marker_corners, marker_ids)
-    RESULTS.mkdir(parents=True, exist_ok=True)
-    output_path = RESULTS / f"{filename}.png"
-    assert cv2.imwrite(str(output_path), annotated), f"画像を保存できません: {output_path}"
 
-    assert set(marker_ids.flatten().tolist()) == expected_ids
-    assert len(marker_ids) == len(expected_ids)
-    assert all(corner.shape == (1, 4, 2) for corner in marker_corners)
-    if filename == "answer_sheet_scan_02.pdf":
-        centers = {
-            int(marker_id): corners[0].mean(axis=0)
-            for marker_id, corners in zip(marker_ids.flatten(), marker_corners)
-        }
-        np.testing.assert_allclose(centers[1], [126, 183], atol=4)
-        np.testing.assert_allclose(centers[6], [1205, 1524], atol=4)
+def test_fixture_loader_reads_all_pdf_pages(tmp_path):
+    path = tmp_path / "sheets.pdf"
+    with pymupdf.open() as document:
+        document.new_page()
+        page = document.new_page()
+        page.draw_rect(pymupdf.Rect(100, 100, 300, 300), fill=(0, 0, 0))
+        document.save(path)
+
+    images = list(load_fixture_images(path))
+    assert len(images) == 2
+    assert images[0].shape == images[1].shape
+    assert not np.array_equal(images[0], images[1])
+
+
+@pytest.mark.parametrize("path", FIXTURE_FILES, ids=fixture_name)
+def test_aruco_marker_detection(path):
+    # 各画像・PDFで想定どおりの ArUco マーカーが検出されることを検証する。
+    name = fixture_name(path)
+    for page, input_image in enumerate(load_fixture_images(path), start=1):
+        marker_corners, marker_ids = main.detect_aruco_markers(input_image)
+
+        annotated = draw_marker_ids(input_image, marker_corners, marker_ids)
+        suffix = "" if page == 1 else f".page{page}"
+        output_path = RESULTS / f"{name}{suffix}.png"
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        assert cv2.imwrite(str(output_path), annotated), f"画像を保存できません: {output_path}"
+
+        assert name in EXPECTED_MARKERS, f"期待するマーカーを追加してください: {name}"
+        expected_ids = EXPECTED_MARKERS[name]
+        assert set(marker_ids.flatten().tolist()) == expected_ids
+        assert len(marker_ids) == len(expected_ids)
+        assert all(corner.shape == (1, 4, 2) for corner in marker_corners)
+        if name == "answer_sheet_scan_02.pdf" and page == 1:
+            centers = {
+                int(marker_id): corners[0].mean(axis=0)
+                for marker_id, corners in zip(marker_ids.flatten(), marker_corners)
+            }
+            np.testing.assert_allclose(centers[1], [126, 183], atol=4)
+            np.testing.assert_allclose(centers[6], [1205, 1524], atol=4)
 
 
 def test_distinct_markers_with_same_id_are_not_merged():
