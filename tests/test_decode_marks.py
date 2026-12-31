@@ -1,0 +1,31 @@
+import numpy as np
+import pytest
+
+from omr import main
+
+
+def test_decode_marks_maps_centroid_to_layout():
+    marks = [
+        np.array([[[10.0, 10.0]]]),
+        np.array([[[30.0, 10.0]]]),
+    ]
+
+    result = main.decode_marks((20.0, 40.0), marks, (2, 4), True)
+
+    assert result == ["", "24"]
+
+
+def test_decode_marks_detects_double_mark():
+    marks = [
+        np.array([[[5.0, 5.0]]]),
+        np.array([[[15.0, 5.0]]]),
+    ]
+
+    result = main.decode_marks((20.0, 20.0), marks, (1, 4), False)
+
+    assert result == ["X"]
+
+
+def test_decode_marks_rejects_too_many_columns():
+    with pytest.raises(ValueError):
+        main.decode_marks((20.0, 20.0), [], (1, 11), True)

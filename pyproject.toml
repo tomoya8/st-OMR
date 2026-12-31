@@ -1,0 +1,12 @@
+[project]
+name = "st-omr"
+version = "0.1.0"
+description = "Streamlit-based optical mark recognition application"
+requires-python = ">=3.11"
+license = "MIT"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+python_files = ["test_*.py"]
+addopts = "-q"
