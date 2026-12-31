@@ -7,12 +7,18 @@ import pymupdf
 import cv2
 import imutils
 from imutils.perspective import four_point_transform, order_points
-from scipy.ndimage import gaussian_filter1d
-from scipy.signal import find_peaks
 import re
 
 # local modules
 from . import const, my_img
+from .decoder import decode_marks
+from .layout import (
+    estimate_grid_count,
+    estimate_projection_centers,
+    estimate_row_centers,
+    estimate_rows_without_horizontal_lines,
+    frame_ink,
+)
 
 
 def create_results_dataframe(table):
@@ -699,96 +705,6 @@ def estimate_frame_dimensions(image, filter_non_mark_frames=True):
     return dimensions
 
 
-def frame_ink(image, light_only=False):
-    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
-    margin = 10 if light_only else 5
-    if min(gray.shape) <= margin * 2:
-        return None
-    ink = ((gray < 225) & (gray >= 120) if light_only else gray < 225).astype(np.float32)
-    ink[:margin, :] = ink[-margin:, :] = 0
-    ink[:, :margin] = ink[:, -margin:] = 0
-    return ink
-
-
-def estimate_rows_without_horizontal_lines(ink):
-    """太い横罫線が行の周期を隠している場合に再推測する。"""
-    binary = ink.astype(np.uint8)
-    kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (max(3, ink.shape[1] // 8), 1))
-    lines = cv2.morphologyEx(binary, cv2.MORPH_OPEN, kernel)
-    if not np.any(lines):
-        return None
-    vertical_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (1, max(3, ink.shape[0] // 4)))
-    vertical_lines = cv2.morphologyEx(binary, cv2.MORPH_OPEN, vertical_kernel)
-    lines = cv2.max(lines, vertical_lines)
-    lines = cv2.dilate(lines, np.ones((3, 3), np.uint8))
-    projection = cv2.subtract(binary, lines).sum(axis=1)
-    max_count = min(100, ink.shape[0] // 10)
-    rows = estimate_grid_count(projection, max_count)
-    centers = estimate_projection_centers(projection, max_count)
-    if rows is None or centers is None or rows != len(centers):
-        return None
-    return rows
-
-
-def estimate_row_centers(image, row_count):
-    for light_only in (False, True):
-        ink = frame_ink(image, light_only=light_only)
-        if ink is not None:
-            centers = estimate_projection_centers(ink.sum(axis=1), min(100, ink.shape[0] // 10))
-            if centers is not None and len(centers) == row_count:
-                return centers
-    return None
-
-
-def estimate_projection_centers(projection, max_count):
-    """多少不均一でも、安定して検出できる周期的なピークの位置を返す。"""
-    spectrum = np.abs(np.fft.rfft(projection))
-    upper = min(max_count, len(spectrum) - 1)
-    if upper < 3 or spectrum[0] == 0:
-        return None
-    frequency = int(np.argmax(spectrum[2:upper + 1])) + 2
-    if frequency < 3 or spectrum[frequency] < spectrum[0] * 0.1:
-        return None
-
-    spacing = len(projection) / frequency
-    smoothed = gaussian_filter1d(projection, sigma=max(1, spacing * 0.06))
-    prominence = smoothed.max() - smoothed.min()
-    peaks, _ = find_peaks(smoothed, distance=max(1, spacing * 0.6), prominence=prominence * 0.1)
-    strong_peaks, _ = find_peaks(smoothed, distance=max(1, spacing * 0.6), prominence=prominence * 0.2)
-    if (len(peaks) < 3 or len(peaks) > max_count or abs(len(peaks) - frequency) > 1
-            or not np.array_equal(peaks, strong_peaks)):
-        return None
-
-    gaps = np.diff(peaks)
-    median_gap = np.median(gaps)
-    if (np.min(gaps) < median_gap * 0.55 or np.max(gaps) > median_gap * 1.5
-            or peaks[0] > median_gap or len(projection) - 1 - peaks[-1] > median_gap):
-        return None
-    return peaks
-
-
-def estimate_grid_count(projection, max_count):
-    """射影の周期が明瞭な場合のみ、行数または列数を返す。"""
-    coefficients = np.fft.rfft(projection)
-    spectrum = np.abs(coefficients)
-    upper = min(max_count, len(spectrum) - 1)
-    if upper < 2 or spectrum[0] == 0:
-        return None
-    candidates = spectrum[2:upper + 1]
-    best = int(np.argmax(candidates))
-    peak = candidates[best]
-    runner_up = np.max(np.delete(candidates, best)) if len(candidates) > 1 else 0
-    if peak < spectrum[0] * 0.1 or peak < runner_up * 1.25:
-        return None
-    count = best + 2
-    if coefficients[count].real > -0.35 * peak:
-        return None
-    cell_ink = np.array([cell.sum() for cell in np.array_split(projection, count)])
-    if np.count_nonzero(cell_ink >= cell_ink.mean() * 0.1) < count * 0.75:
-        return None
-    return count
-
-
 @st.cache_data
 def find_marks(image, frame, threshold, mark_small_lim):
     """
@@ -844,68 +760,6 @@ def find_marks(image, frame, threshold, mark_small_lim):
                                np.mean(contour[:, 0, 0]),
                            ))
     return mark_contours, warped_img
-
-
-def decode_marks(frame_size, mark_list, mark_array_dim, is_double_mark, row_centers=None):
-    """
-    指定された解答欄の寸法とマークリストに基づいてマークをデコードする。
-
-    Args:
-        frame_size (tuple): 解答欄の寸法 (高さ, 幅)。
-        mark_list (list): 検出されたマークのリスト、それぞれのマークはその重心で表される。
-        mark_array_dim (tuple): マーク配列の寸法 (行, 列)。
-        is_double_mark (bool): ダブルマークを許可するかどうかのフラグ。
-        row_centers (array | None): 検出された各行の中心位置。
-
-    Returns:
-        list: 各行のデコードされたマーク文字列のリスト。ダブルマークが許可されていない場合、
-              複数のマークがある行は 'X' でマークされます。
-    """
-
-    mark_index = {char: index for index, char in enumerate(const.MARK_LAYOUT)}
-
-    frame_height, frame_width = frame_size
-    mark_rows, mark_cols = mark_array_dim
-    if mark_rows <= 0 or mark_cols <= 0:
-        raise ValueError("mark array dimensions must be positive")
-    if mark_cols > len(const.MARK_LAYOUT):
-        raise ValueError(
-            "mark array has more columns than MARK_LAYOUT entries"
-        )
-    row_boundaries = None
-    if row_centers is not None:
-        row_centers = np.asarray(row_centers)
-        if (row_centers.ndim != 1 or len(row_centers) != mark_rows
-                or not np.all(np.isfinite(row_centers))
-                or np.any(row_centers < 0) or np.any(row_centers >= frame_height)
-                or np.any(np.diff(row_centers) <= 0)):
-            raise ValueError("row centers must be ordered within the frame")
-        row_boundaries = (row_centers[:-1] + row_centers[1:]) / 2
-
-    data_list = [""] * mark_rows
-
-    mark_centroid_list = [np.mean(mark, axis=0)[0] for mark in mark_list]
-    mark_centroid_list = sorted(mark_centroid_list, key=lambda arg: arg[1])
-    for mark in mark_centroid_list:
-        x, y = mark
-        # マークがどのセルに属するか
-        if row_boundaries is None:
-            row = min(mark_rows - 1, max(0, int((y/frame_height)*mark_rows)))
-        else:
-            row = int(np.searchsorted(row_boundaries, y, side="right"))
-        col = min(mark_cols - 1, max(0, int((x/frame_width)*mark_cols)))
-        if is_double_mark:
-            # ダブルマークを許可
-            data_list[row] += const.MARK_LAYOUT[col]
-        else:
-            if data_list[row] == "":
-                data_list[row] = const.MARK_LAYOUT[col]
-            else:
-                data_list[row] = "X"
-
-    # マーク番号の並び替え("X"が含まれている場合はそのまま)
-    return ["X" if "X" in data else ''.join(sorted(data, key=lambda arg: mark_index[arg]))
-            for data in data_list]
 
 
 if __name__ == "__main__":
