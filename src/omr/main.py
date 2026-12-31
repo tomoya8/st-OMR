@@ -185,7 +185,7 @@ def main():
         threshold = "auto" if config["threshold"] == 0 else config["threshold"]
         render_download_button(
             const.CSV_FILE_ICON,
-            "CSVをダウンロード",
+            "マーク読取結果CSVダウンロード",
             csv_bytes,
             file_path.name.replace(
                 ".pdf", f"_OMR{threshold}_{config['mark_small_lim']}.csv"),
@@ -193,7 +193,7 @@ def main():
         )
         render_download_button(
             const.PDF_FILE_ICON,
-            "PDFをダウンロード",
+            "マーク検出結果PDFダウンロード",
             result_pdf_bytes,
             file_path.name.replace(
                 ".pdf", f"_OMR{threshold}_{config['mark_small_lim']}.pdf"),
